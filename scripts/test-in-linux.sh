@@ -5,18 +5,20 @@
 #   scripts/test-in-linux.sh --project integration tests/e2e
 #   scripts/test-in-linux.sh --project unit sandbox/adapter
 #
-# Linux node_modules live in a named volume, so the host's own install is left alone.
+# The repository is mounted read-only and copied (without node_modules) into the container, so the Linux
+# install never touches the host's node_modules. bun's package cache is kept in a volume for speed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # Git Bash on Windows: `pwd -W` gives a path Docker Desktop understands (C:/...).
 repo="$(pwd -W 2>/dev/null || pwd)"
-docker volume create ca-linux-node-modules >/dev/null
 MSYS_NO_PATHCONV=1 docker run --rm --init \
-  -v "$repo:/repo" \
-  -v ca-linux-node-modules:/repo/node_modules \
+  -v "$repo:/src:ro" \
+  -v ca-linux-bun-cache:/root/.bun/install/cache \
   -v /var/run/docker.sock:/var/run/docker.sock \
   --add-host host.docker.internal:host-gateway \
   -e TESTCONTAINERS_HOST_OVERRIDE=host.docker.internal \
   -e TESTCONTAINERS_RYUK_DISABLED=true \
-  -w /repo node:24-bookworm \
-  sh -c 'npm i -g bun@1.4.2 >/dev/null 2>&1 && bun install --frozen-lockfile >/dev/null 2>&1 && npx vitest run "$@"' -- "$@"
+  -w /work node:24-bookworm \
+  sh -c 'tar -C /src --exclude=node_modules --exclude=.git --exclude=dist -cf - . | tar -xf - \
+    && npm i -g bun@1.4.2 >/dev/null 2>&1 && bun install --frozen-lockfile >/dev/null 2>&1 \
+    && npx vitest run "$@"' -- "$@"
