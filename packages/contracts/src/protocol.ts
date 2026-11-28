@@ -42,6 +42,10 @@ export const FailMsg = z.object({
   lastSeq: z.number().int().nonnegative(),
 });
 
+export type HelloMsg = z.infer<typeof HelloMsg>;
+export type DoneMsg = z.infer<typeof DoneMsg>;
+export type FailMsg = z.infer<typeof FailMsg>;
+
 export const SandboxToGateway = z.discriminatedUnion("type", [
   HelloMsg,
   EventMsg,
@@ -64,6 +68,8 @@ export const ControlMsg = z.object({ type: z.literal("control"), action: z.liter
 export const DoneAckMsg = z.object({ type: z.literal("done.ack") });
 export const RejectMsg = z.object({ type: z.literal("reject"), reason: z.string() });
 
+export type WelcomeMsg = z.infer<typeof WelcomeMsg>;
+
 export const GatewayToSandbox = z.discriminatedUnion("type", [
   WelcomeMsg,
   AckMsg,
@@ -81,7 +87,7 @@ export const CloseCode = {
   BadMessage: 4400,
 } as const;
 
-export const ARTIFACT_KINDS = ["diff", "transcript", "tool-output"] as const;
+export const ARTIFACT_KINDS = ["diff", "transcript"] as const;
 export const ArtifactKind = z.enum(ARTIFACT_KINDS);
 export type ArtifactKind = z.infer<typeof ArtifactKind>;
 
