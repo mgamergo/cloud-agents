@@ -4,7 +4,9 @@ import {
   type FailMsg,
   type GatewayToSandbox,
   type HelloMsg,
+  objectKeys,
   type RunEvent,
+  type RunStatus,
   SandboxToGateway,
 } from "@ca/contracts";
 import { failRun, getRun, loadRunWithSpec, type Pool, transition } from "@ca/db";
@@ -78,7 +80,7 @@ export class SandboxConnection {
     await transition(deps.pool, { runId, to: "RUNNING", from: ["PROVISIONING"] });
     const loaded = await loadRunWithSpec(deps.pool, runId);
     if (!loaded || (loaded.run.status !== "RUNNING" && loaded.run.status !== "FINALIZING")) {
-      return this.reject(`run is ${loaded?.run.status ?? "missing"}`, CloseCode.Rejected);
+      return this.reject(`run is ${loaded?.run.status ?? "missing"}`, CloseCode.Rejected, loaded?.run.status);
     }
     const ackedUpTo = Math.max(await lastStreamSeq(deps.redis, runId), loaded.run.lastEventSeq);
     this.maxAcked = ackedUpTo;
@@ -98,6 +100,12 @@ export class SandboxConnection {
 
   private async done(msg: DoneMsg): Promise<void> {
     const { runId, deps } = this;
+    if (
+      msg.transcriptKey !== objectKeys.transcript(runId) ||
+      (msg.diffKey !== null && msg.diffKey !== objectKeys.diff(runId))
+    ) {
+      return this.reject("artifact keys do not belong to this run", CloseCode.BadMessage);
+    }
     // Stop handling anything queued behind a terminal message.
     this.broken = true;
     // Flush only what Redis has confirmed. msg.lastSeq is the adapter's claim, not proof of storage:
@@ -142,9 +150,9 @@ export class SandboxConnection {
     this.ws.close(1000, "failed");
   }
 
-  private reject(reason: string, code: number): void {
+  private reject(reason: string, code: number, status?: RunStatus): void {
     this.broken = true;
-    this.send({ type: "reject", reason });
+    this.send({ type: "reject", reason, status });
     this.ws.close(code, reason);
   }
 

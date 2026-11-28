@@ -1,13 +1,23 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { CloseCode, GatewayToSandbox, objectKeys, type RunEvent, type SandboxToGateway } from "@ca/contracts";
-import { getRun, transition } from "@ca/db";
+import { createPool, getRun, transition } from "@ca/db";
 import { seedRun, startTestDb, type TestDb } from "@ca/db/testing";
-import { createLogger, keys, MemoryBlobStore, parseEntry, shardOf, signRunToken } from "@ca/server-kit";
+import {
+  appendEvent,
+  createLogger,
+  keys,
+  lastStreamSeq,
+  MemoryBlobStore,
+  parseEntry,
+  shardOf,
+  signRunToken,
+} from "@ca/server-kit";
 import { startTestRedis, type TestRedis } from "@ca/server-kit/testing";
 import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 import { WebSocket } from "ws";
-import { createGateway, type Gateway } from "./gateway.ts";
+import { cancelledAmong, createGateway, type Gateway } from "./gateway.ts";
+import { ProgressTracker } from "./progress.ts";
 
 const SECRET = "s".repeat(32);
 const clients = new Set<WebSocket>();
@@ -147,6 +157,24 @@ it("stores events in both streams and acks cumulatively", async () => {
   expect(await persistedFor(runId)).toHaveLength(2);
 });
 
+it("a failed persist write never shows up as acked", async () => {
+  const runId = randomUUID();
+  const isolated = cache.redis.duplicate();
+  try {
+    await isolated.select(1);
+    try {
+      await isolated.set(keys.persist(shardOf(runId)), "not-a-stream");
+      await expect(appendEvent(isolated, ev(runId, 1))).rejects.toThrow();
+      expect(await isolated.exists(keys.runEvents(runId))).toBe(0);
+      expect(await lastStreamSeq(isolated, runId)).toBe(0);
+    } finally {
+      await isolated.flushdb();
+    }
+  } finally {
+    isolated.disconnect();
+  }
+});
+
 it("resumes after a reconnect with ackedUpTo", async () => {
   const { runId, token } = await provisioningRun();
   const { client } = await hello(token, runId);
@@ -169,7 +197,7 @@ it("rejects a bad token and a finished run", async () => {
   const finished = await seedRun(db.pool);
   await transition(db.pool, { runId: finished.runId, to: "FAILED" });
   const terminal = await connect(await signRunToken(SECRET, finished.runId, expires));
-  expect((await terminal.next("reject")).reason).toBe("run is FAILED");
+  expect(await terminal.next("reject")).toMatchObject({ reason: "run is FAILED", status: "FAILED" });
   expect((await terminal.closed).code).toBe(CloseCode.Rejected);
 });
 
@@ -228,6 +256,25 @@ it("done moves the run to FINALIZING once", async () => {
   expect((await getRun(db.pool, runId))?.status).toBe("FINALIZING");
 });
 
+it("rejects done with another run's artifact key", async () => {
+  const { runId, token } = await provisioningRun();
+  const { client } = await hello(token, runId);
+  client.send({
+    type: "done",
+    summary: "s",
+    changedFiles: ["a.ts"],
+    baseSha: "abc",
+    diffKey: objectKeys.diff(randomUUID()),
+    transcriptKey: objectKeys.transcript(runId),
+    lastSeq: 0,
+  });
+  expect(await client.closed).toEqual({
+    code: CloseCode.BadMessage,
+    reason: "artifact keys do not belong to this run",
+  });
+  expect((await getRun(db.pool, runId))?.status).toBe("RUNNING");
+});
+
 it("fail with a retryable code queues the next attempt", async () => {
   const cases = [
     { code: "model_unavailable", runs: 2 },
@@ -254,6 +301,18 @@ it("pushes cancel to the sandbox", async () => {
   expect((await client.next("control")).action).toBe("cancel");
 });
 
+it("finds only cancelling runs when reconciling missed notifications", async () => {
+  const running = await provisioningRun();
+  await transition(db.pool, { runId: running.runId, to: "RUNNING" });
+  const cancelling = await provisioningRun();
+  await transition(db.pool, { runId: cancelling.runId, to: "CANCELLING" });
+  const queued = await seedRun(db.pool);
+
+  expect(await cancelledAmong(db.pool, [running.runId, cancelling.runId, queued.runId])).toEqual([
+    cancelling.runId,
+  ]);
+});
+
 it("records progress in batches", async () => {
   const { runId, token } = await provisioningRun();
   const { client } = await hello(token, runId);
@@ -263,6 +322,20 @@ it("records progress in batches", async () => {
   const run = await getRun(db.pool, runId);
   expect(run?.lastEventSeq).toBe(5);
   expect(run?.lastEventAt).toBeInstanceOf(Date);
+});
+
+it("rejects a single-run progress flush when the write fails", async () => {
+  const brokenPool = createPool("postgres://nobody:nothing@127.0.0.1:1/none", { onError: () => {} });
+  const log = createLogger("test");
+  log.level = "silent";
+  const tracker = new ProgressTracker(brokenPool, log, 60_000);
+  const runId = randomUUID();
+  try {
+    tracker.mark(runId, 5);
+    await expect(tracker.flush(runId)).rejects.toThrow();
+  } finally {
+    await brokenPool.end();
+  }
 });
 
 it("stops acking after a failed write", async () => {

@@ -1,5 +1,5 @@
 import { createServer, type Server } from "node:http";
-import { CloseCode, type GatewayToSandbox } from "@ca/contracts";
+import { CloseCode, type GatewayToSandbox, type RunStatus } from "@ca/contracts";
 import { getRun, type Pool } from "@ca/db";
 import {
   type BlobStore,
@@ -27,6 +27,15 @@ export type GatewayDeps = {
 
 export type Gateway = { server: Server; listen(port: number): Promise<number>; close(): Promise<void> };
 
+export async function cancelledAmong(pool: Pool, runIds: string[]): Promise<string[]> {
+  if (runIds.length === 0) return [];
+  const { rows } = await pool.query<{ id: string }>(
+    "SELECT id FROM runs WHERE id = ANY($1::uuid[]) AND status = 'CANCELLING'",
+    [runIds],
+  );
+  return rows.map(({ id }) => id);
+}
+
 /** Serves sandbox WebSockets, artifact uploads, and the health endpoint. */
 export async function createGateway(deps: GatewayDeps): Promise<Gateway> {
   const { pool, databaseUrl, redis, log, tokenSecret } = deps;
@@ -34,11 +43,26 @@ export async function createGateway(deps: GatewayDeps): Promise<Gateway> {
   progress.start();
 
   const connections = new Set<SandboxConnection>();
-  const cancels = new CancelListener(databaseUrl, log, (runId) => {
-    for (const connection of connections) {
-      if (connection.runId === runId) connection.cancel();
-    }
-  });
+  const cancels = new CancelListener(
+    databaseUrl,
+    log,
+    (runId) => {
+      for (const connection of connections) {
+        if (connection.runId === runId) connection.cancel();
+      }
+    },
+    () => {
+      const runIds = Array.from(connections, ({ runId }) => runId);
+      void cancelledAmong(pool, runIds)
+        .then((ids) => {
+          const cancelling = new Set(ids);
+          for (const connection of connections) {
+            if (cancelling.has(connection.runId)) connection.cancel();
+          }
+        })
+        .catch((err: unknown) => log.warn({ err }, "cancel reconciliation failed"));
+    },
+  );
   await cancels.start();
 
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
@@ -71,20 +95,30 @@ export async function createGateway(deps: GatewayDeps): Promise<Gateway> {
     try {
       let runId: string | undefined;
       let rejectReason = "invalid run token";
+      let rejectStatus: RunStatus | undefined;
       try {
         const claims = await verifyRunToken(tokenSecret, extractToken(req.headers));
         const run = await getRun(pool, claims.runId);
         if (!run) rejectReason = "run not found";
         else if (run.status === "PROVISIONING" || run.status === "RUNNING" || run.status === "FINALIZING") {
           runId = claims.runId;
-        } else rejectReason = `run is ${run.status}`;
+        } else {
+          rejectStatus = run.status;
+          rejectReason = `run is ${run.status}`;
+        }
       } catch (err) {
         if (!(err instanceof RunTokenError)) throw err;
       }
       wss.handleUpgrade(req, socket, head, (ws) => {
         ws.on("error", (err) => log.warn({ err, runId }, "sandbox socket error"));
         if (runId === undefined) {
-          ws.send(JSON.stringify({ type: "reject", reason: rejectReason } satisfies GatewayToSandbox));
+          ws.send(
+            JSON.stringify({
+              type: "reject",
+              reason: rejectReason,
+              status: rejectStatus,
+            } satisfies GatewayToSandbox),
+          );
           ws.close(CloseCode.Rejected, rejectReason);
           return;
         }

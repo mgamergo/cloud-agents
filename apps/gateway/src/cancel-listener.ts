@@ -6,14 +6,16 @@ export class CancelListener {
   private readonly databaseUrl: string;
   private readonly log: Logger;
   private readonly onCancel: (runId: string) => void;
+  private readonly onSubscribed: () => void;
   private client?: pg.Client;
   private stopped = false;
   private reconnectTimer?: NodeJS.Timeout;
 
-  constructor(databaseUrl: string, log: Logger, onCancel: (runId: string) => void) {
+  constructor(databaseUrl: string, log: Logger, onCancel: (runId: string) => void, onSubscribed: () => void) {
     this.databaseUrl = databaseUrl;
     this.log = log;
     this.onCancel = onCancel;
+    this.onSubscribed = onSubscribed;
   }
 
   async start(): Promise<void> {
@@ -40,6 +42,7 @@ export class CancelListener {
     try {
       await client.connect();
       await client.query("LISTEN run_cancel");
+      this.onSubscribed();
     } catch (err) {
       reconnect(err);
     }

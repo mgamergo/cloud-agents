@@ -27,7 +27,7 @@ export class ProgressTracker {
       await this.flushRun(runId);
       return;
     }
-    await Promise.all([...this.dirty.keys()].map((id) => this.flushRun(id)));
+    await Promise.allSettled([...this.dirty.keys()].map((id) => this.flushRun(id)));
   }
 
   start(): void {
@@ -37,7 +37,7 @@ export class ProgressTracker {
   async stop(): Promise<void> {
     clearInterval(this.timer);
     this.timer = undefined;
-    await Promise.all(this.flushing.values());
+    await Promise.allSettled(this.flushing.values());
     await this.flush();
   }
 
@@ -57,6 +57,7 @@ export class ProgressTracker {
       .catch((err: unknown) => {
         this.log.warn({ err, runId }, "progress update failed");
         this.mark(runId, seq);
+        throw err;
       })
       .finally(() => this.flushing.delete(runId));
     this.flushing.set(runId, write);
