@@ -1,0 +1,73 @@
+# Architecture
+
+Cloud Agents takes a sentence like "add rate limiting to the login endpoint", runs an AI agent against a
+fresh clone of the repository inside an isolated container, streams everything the agent does to the
+browser in real time, and ends with a draft pull request.
+
+## Components
+
+| Component | Job | State it owns |
+|---|---|---|
+| **Control plane** (`apps/web`) | Create, watch, cancel and retry runs | None (cache only) |
+| **API server** (`apps/api`) | Validates commands, writes intent to Postgres, streams history + live events over SSE | None |
+| **Postgres** | Source of truth: tasks, runs (also the queue), the durable transcript | Everything that matters |
+| **Orchestrator** × N (`apps/orchestrator`) | Claims runs, owns them by lease, boots and destroys sandboxes, enforces limits, finalizes to a PR, reaps | Leases, in Postgres |
+| **Sandbox provider** (`packages/sandbox-provider`) | One interface over Docker (and later gVisor / Firecracker) | Labels on containers |
+| **Sandbox** (one per run, `sandbox/`) | Runs the adapter and the agent loop over a clone of the repo | `/workspace`, until the diff is uploaded |
+| **Credential proxy** (`apps/proxy`) | The sandbox's only way out: injects the model key, serves read-only git, meters tokens | Per-run usage counters, in Postgres |
+| **Run gateway** (`apps/gateway`) | Accepts the sandbox's outbound WebSocket, writes events to Redis, takes artifact uploads | None |
+| **Redis Streams** | Hot path: per-run live fan-out, plus a sharded work queue for persistence | Recent events (hours) |
+| **Persistor** × N (`apps/persistor`) | Drains the work streams into Postgres idempotently | None |
+| **Object storage** (S3; SeaweedFS locally) | Diffs and full transcripts | Blobs |
+| **GitHub** (via a GitHub App) | Receives a branch and a draft PR | Repos |
+
+```
+ Browser ──REST──▶ API ──1 txn: task + run──▶ Postgres ◀──claim · lease · CAS── Orchestrator ──create/destroy──▶ Sandbox provider
+    ▲               │  ▲                          ▲                                   │                               │
+    └──────SSE──────┘  │ LISTEN run_status        │ INSERT … ON CONFLICT              │ finalize: diff → branch → PR  ▼
+                       │                          │                                   ▼                         Sandbox (per run)
+                       └─XREAD run:{id}:events─ Redis ◀──XADD ×2 in MULTI── Gateway ◀──dial-out WebSocket──  adapter + agent loop
+                                                  │                          │                                     │
+                                              XREADGROUP                 diff upload ──▶ Object storage            │ all HTTP out
+                                                  ▼                                                                ▼
+                                              Persistor                                    Credential proxy ──▶ Model API, GitHub (read)
+```
+
+## Three ideas that hold the design together
+
+1. **One source of truth.** Postgres is the truth. Redis is a fast, short-lived copy. NOTIFY messages are
+   hints that say "go and look". When two places disagree, Postgres wins, and every component can re-read
+   Postgres and recover.
+2. **At-least-once delivery plus idempotency.** Every message may arrive twice, and every receiver makes the
+   second delivery a no-op: unique keys, compare-and-set updates, deterministic names.
+3. **The agent is hostile.** It reads untrusted text and runs shell commands. The sandbox holds no secrets,
+   can reach only the proxy and the gateway, and can change nothing without a human reviewing a draft PR.
+
+## The run state machine
+
+```
+QUEUED ──claim──▶ PROVISIONING ──hello──▶ RUNNING ──done + diff──▶ FINALIZING ──PR──▶ SUCCEEDED
+  │                    │                     │                         │
+  │cancel              ├──cancel──┐  ┌───────┤cancel                   └──▶ FAILED
+  ▼                    │          ▼  ▼       │deadline
+CANCELLED ◀─destroyed── CANCELLING ◀┘        └──▶ TIMED_OUT
+                (any non-terminal state can also go to FAILED)
+```
+
+Every transition is a compare-and-set that names the states it may leave, and owners also fence on
+`worker_id`. The allowed edges are defined once in `packages/contracts/src/status.ts`.
+
+## Repository layout
+
+```
+apps/        api · orchestrator · gateway · persistor · proxy · web · github-mock
+sandbox/     adapter (runs inside the sandbox) · image (Dockerfile)
+packages/    contracts (zod types shared by everything) · db · server-kit · sandbox-provider
+infra/       docker-compose.yml and local config
+docs/        this file, the roadmap, and architecture decision records (adr/)
+```
+
+## Decisions
+
+Significant decisions are recorded as ADRs in [`docs/adr`](adr). Start with
+[0001](adr/0001-typescript-monorepo.md) and [0002](adr/0002-postgres-is-the-queue.md).
