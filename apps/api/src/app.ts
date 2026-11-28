@@ -5,8 +5,11 @@ import Fastify, { type FastifyBaseLogger, type FastifyInstance } from "fastify";
 import { ZodError } from "zod";
 import { requireUser } from "./auth.ts";
 import { sendError } from "./errors.ts";
+import { StatusBus } from "./live/status-bus.ts";
+import { RunTailer } from "./live/tailer.ts";
 import { registerAuthRoutes } from "./routes/auth.ts";
 import { registerRunRoutes } from "./routes/runs.ts";
+import { registerStreamRoutes } from "./routes/stream.ts";
 import { registerTaskRoutes } from "./routes/tasks.ts";
 
 /** Configuration for sessions and the development repository allowlist. */
@@ -17,7 +20,15 @@ export type ApiConfig = {
 };
 
 /** Infrastructure used by the API and supplied by its entry point or test harness. */
-export type ApiDeps = { pool: Pool; redis: Redis; blobs: BlobStore; log: Logger; config: ApiConfig };
+export type ApiDeps = {
+  pool: Pool;
+  databaseUrl: string;
+  redis: Redis;
+  tailerRedis: Redis;
+  blobs: BlobStore;
+  log: Logger;
+  config: ApiConfig;
+};
 
 /** Builds the Fastify app without listening, so tests can use app.inject(). */
 export async function buildApp(deps: ApiDeps): Promise<FastifyInstance> {
@@ -60,12 +71,21 @@ export async function buildApp(deps: ApiDeps): Promise<FastifyInstance> {
   app.setNotFoundHandler((_request, reply) => sendError(reply, "not_found", "route not found"));
   app.get("/healthz", async () => ({ ok: true }));
 
+  const tailer = new RunTailer(deps.tailerRedis, deps.log);
+  const bus = new StatusBus(deps.databaseUrl, deps.log);
+  app.addHook("onClose", async () => {
+    await tailer.stop();
+    await bus.stop();
+  });
   registerAuthRoutes(app, deps.config);
   app.register(async (protectedApp) => {
     protectedApp.addHook("preHandler", requireUser(deps.config.sessionSecret));
     registerTaskRoutes(protectedApp, deps);
     registerRunRoutes(protectedApp, deps);
+    registerStreamRoutes(protectedApp, { pool: deps.pool, tailer, bus });
   });
   await app.ready();
+  await bus.start();
+  tailer.start();
   return app;
 }

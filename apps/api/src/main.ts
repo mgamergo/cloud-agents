@@ -57,7 +57,9 @@ const blobs = new S3BlobStore({
 await blobs.ensureBucket();
 const app = await buildApp({
   pool,
+  databaseUrl: env.DATABASE_URL,
   redis,
+  tailerRedis: createRedis(env.REDIS_URL, "api-tailer"),
   blobs,
   log,
   config: { sessionSecret: env.SESSION_SECRET, cookieSecure: env.COOKIE_SECURE, devRepos: env.DEV_REPOS },

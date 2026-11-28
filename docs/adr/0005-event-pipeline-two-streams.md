@@ -52,6 +52,9 @@ reading one run, sharded for processing all runs.
 ## Consequences
 
 - Delivery is at-least-once at every hop. Every receiver is idempotent on `(run_id, seq)`.
+- Ephemeral `message.delta` events are best-effort: the adapter never resends them, and a delta whose
+  first write arrives after a higher seq on a new socket is rejected as a duplicate. The UI can lose a
+  fragment of the typing animation, and the persisted `message` event carries the authoritative text.
 - With `appendfsync everysec`, a Redis crash can lose up to ~1 s of acknowledged events not yet persisted.
   The finalizer repairs this from the uploaded `transcript.jsonl` (end-of-run reconciliation, phase 6).
 - The persist streams are never trimmed by length, because that would silently drop unprocessed work.

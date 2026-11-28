@@ -13,7 +13,7 @@ import {
 } from "@ca/contracts";
 import { transition } from "@ca/db";
 import { startTestDb, type TestDb } from "@ca/db/testing";
-import { type BlobStore, createLogger, MemoryBlobStore } from "@ca/server-kit";
+import { type BlobStore, createLogger, createRedis, MemoryBlobStore } from "@ca/server-kit";
 import { startTestRedis, type TestRedis } from "@ca/server-kit/testing";
 import type { FastifyInstance } from "fastify";
 import { v7 as uuidv7 } from "uuid";
@@ -35,7 +35,9 @@ beforeAll(async () => {
   log.level = "silent";
   app = await buildApp({
     pool: db.pool,
+    databaseUrl: db.url,
     redis: cache.redis,
+    tailerRedis: createRedis(cache.url, "api-tailer"),
     blobs,
     log,
     config: { sessionSecret: "s".repeat(40), cookieSecure: false, devRepos: [repo] },
