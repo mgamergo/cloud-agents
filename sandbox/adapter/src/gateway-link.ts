@@ -108,7 +108,13 @@ export class GatewayLink implements Link {
     }
   }
 
-  /** Resends the terminal message until the gateway acknowledges it or the deadline passes. */
+  /**
+   * Resends the terminal message until no further delivery is needed: the gateway acked it, or a
+   * reconnect is rejected because the run is already in a status the message would have produced. In the
+   * second case the message may not have been the cause (the platform can fail or time out a run on its
+   * own), but delivering it again would be a no-op compare-and-set, so the promise resolves either way.
+   * A rejection for any other status settles it with an error.
+   */
   finish(msg: DoneMsg | FailMsg): Promise<void> {
     return new Promise((resolve, reject) => {
       const settle = (err?: Error) => {

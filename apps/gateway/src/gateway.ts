@@ -51,18 +51,28 @@ export async function createGateway(deps: GatewayDeps): Promise<Gateway> {
         if (connection.runId === runId) connection.cancel();
       }
     },
-    () => {
-      const runIds = Array.from(connections, ({ runId }) => runId);
-      void cancelledAmong(pool, runIds)
-        .then((ids) => {
-          const cancelling = new Set(ids);
-          for (const connection of connections) {
-            if (cancelling.has(connection.runId)) connection.cancel();
-          }
-        })
-        .catch((err: unknown) => log.warn({ err }, "cancel reconciliation failed"));
-    },
+    () => void reconcileCancels(),
   );
+  let closing = false;
+  // NOTIFY is not replayed, so a cancel committed while the listener was down is only found by this query.
+  // It retries with backoff until it succeeds: the subscription is already up and will not call us again.
+  const reconcileCancels = async (attempt = 0): Promise<void> => {
+    if (closing) return;
+    try {
+      const cancelling = new Set(
+        await cancelledAmong(
+          pool,
+          Array.from(connections, ({ runId }) => runId),
+        ),
+      );
+      for (const connection of connections) {
+        if (cancelling.has(connection.runId)) connection.cancel();
+      }
+    } catch (err) {
+      log.warn({ err, attempt }, "cancel reconciliation failed; retrying");
+      setTimeout(() => void reconcileCancels(attempt + 1), Math.min(30_000, 500 * 2 ** attempt)).unref();
+    }
+  };
   await cancels.start();
 
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
@@ -148,6 +158,7 @@ export async function createGateway(deps: GatewayDeps): Promise<Gateway> {
       });
     },
     async close() {
+      closing = true;
       for (const ws of wss.clients) ws.terminate();
       wss.close();
       await progress.stop();
