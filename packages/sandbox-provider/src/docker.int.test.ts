@@ -1,5 +1,5 @@
 import Docker from "dockerode";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { DockerProvider, LABELS, type SandboxSpec } from "./index.ts";
 
 const suiteId = crypto.randomUUID();
@@ -21,6 +21,18 @@ function spec(cmd = ["sleep", "300"]): SandboxSpec {
     labels: { [LABELS.taskId]: "t1", ...suiteLabels },
   };
 }
+
+// CI runners start with no images; pull the test image once if it is missing.
+beforeAll(async () => {
+  try {
+    await docker.getImage("alpine:3.22").inspect();
+  } catch {
+    const stream = await docker.pull("alpine:3.22");
+    await new Promise<void>((resolve, reject) => {
+      docker.modem.followProgress(stream, (err: Error | null) => (err ? reject(err) : resolve()));
+    });
+  }
+}, 120_000);
 
 afterAll(async () => {
   const sandboxes = await provider.list(suiteLabels);
