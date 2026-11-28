@@ -142,3 +142,14 @@ it("failStalled re-checks the stall in the same update", async () => {
   });
   expect(await failStalled(db.pool, stalled, "w2", 10)).toBeNull();
 });
+
+it("stillLeased is true only for the owner of an unexpired lease", async () => {
+  const runId = await seedClaimedRun(crypto.randomUUID());
+  const { stillLeased } = await import("./leases.ts");
+  expect(await stillLeased(db.pool, runId, "w1")).toBe(true);
+  expect(await stillLeased(db.pool, runId, "w2")).toBe(false);
+  await db.pool.query("UPDATE runs SET lease_expires_at = now() - interval '1 second' WHERE id = $1", [
+    runId,
+  ]);
+  expect(await stillLeased(db.pool, runId, "w1")).toBe(false);
+});

@@ -9,6 +9,7 @@ import {
   releaseLeases,
   renewLeases,
   saveSandboxId,
+  stillLeased,
   transition,
 } from "@ca/db";
 import type { SandboxProvider } from "@ca/sandbox-provider";
@@ -139,7 +140,12 @@ export class Orchestrator {
     // Keep the token valid long enough for the sandbox to report a deadline failure.
     const expiresAt = new Date((run.deadlineAt?.getTime() ?? Date.now() + 3600_000) + 5 * 60_000);
     const token = await signRunToken(config.runTokenSecret, run.id, expiresAt);
-    if (!this.fence.canAct()) return;
+    // The fence covers this replica's health; the lease check covers this run (its claim reply may have
+    // arrived after the lease expired). Skipped runs are reconciled or reaped, never created blindly.
+    if (!this.fence.canAct() || !(await stillLeased(pool, run.id, workerId))) {
+      await this.reconcile(run.id);
+      return;
+    }
 
     let sandboxId: string;
     try {

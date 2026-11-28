@@ -68,3 +68,17 @@ export async function releaseLeases(q: Queryable, workerId: string, runIds: stri
   );
   return rowCount ?? 0;
 }
+
+/**
+ * Whether this worker still holds a valid lease on the run, judged by the database clock. Checked right
+ * before side effects such as creating a sandbox: a claim reply can arrive after its lease already expired.
+ */
+export async function stillLeased(q: Queryable, runId: string, workerId: string): Promise<boolean> {
+  const { rows } = await q.query<{ ok: boolean }>(
+    `SELECT EXISTS (SELECT 1 FROM runs WHERE id = $1 AND worker_id = $2
+       AND status IN ('PROVISIONING','RUNNING','FINALIZING','CANCELLING')
+       AND lease_expires_at > clock_timestamp()) AS ok`,
+    [runId, workerId],
+  );
+  return rows[0]?.ok ?? false;
+}
