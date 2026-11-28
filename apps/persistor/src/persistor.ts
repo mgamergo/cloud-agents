@@ -70,6 +70,7 @@ export class Persistor {
   private readonly log: Logger;
   private readonly consumer: string;
   private readonly options: PersistorOptions;
+  private readonly claimCursors = new Map<string, string>();
 
   constructor(deps: PersistorDeps) {
     this.redis = deps.redis;
@@ -124,11 +125,13 @@ export class Persistor {
         PERSIST_GROUP,
         this.consumer,
         this.options.claimIdleMs,
-        "0-0",
+        this.claimCursors.get(stream) ?? "0-0",
         "COUNT",
         this.options.batchSize,
       );
-      const entries = isArray(reply) ? parseEntries(reply[1]) : [];
+      const [cursor, claimed] = isArray(reply) ? reply : [];
+      this.claimCursors.set(stream, typeof cursor === "string" ? cursor : "0-0");
+      const entries = parseEntries(claimed);
       if (entries.length === 0) continue;
       await this.handle(stream, entries, true);
       count += entries.length;

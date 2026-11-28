@@ -126,7 +126,7 @@ describe("Persistor", () => {
 
   it("recovers entries a crashed consumer took but never acked", async () => {
     const { redis } = testRedis;
-    await createPersistor();
+    const persistor = await createPersistor();
     const { runId } = await seedRun(db.pool);
     const first = logEvent(runId, 1);
     await appendEvent(redis, first);
@@ -141,7 +141,6 @@ describe("Persistor", () => {
       [first.runId, first.seq, first.type, JSON.stringify(first.payload), first.ts],
     );
 
-    const persistor = await createPersistor();
     await persistor.reclaimOnce();
 
     expect(await rowCount(runId)).toBe(3);
@@ -200,6 +199,7 @@ describe("Persistor", () => {
 
   it("does not dead-letter a healthy event just because it was redelivered many times", async () => {
     const redis = testRedis.redis;
+    const persistor = await createPersistor();
     const { runId } = await seedRun(db.pool);
     const stream = keys.persist(shardOf(runId));
     await appendEvent(redis, logEvent(runId, 1));
@@ -218,7 +218,7 @@ describe("Persistor", () => {
     for (let i = 0; i < 5; i++) await redis.xclaim(stream, PERSIST_GROUP, "dead-consumer", 0, String(id));
     const before = await redis.xlen(PERSIST_DLQ);
 
-    await (await createPersistor()).reclaimOnce();
+    await persistor.reclaimOnce();
 
     expect(await rowCount(runId)).toBe(1);
     expect(await redis.xlen(PERSIST_DLQ)).toBe(before);
