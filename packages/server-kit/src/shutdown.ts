@@ -13,11 +13,11 @@ export function onShutdown(log: Logger, timeoutMs = 25_000) {
     if (stopping) process.exit(1);
     stopping = true;
     log.info({ signal }, "shutting down");
-    const timer = setTimeout(() => {
+    // Referenced on purpose: an unreferenced watchdog would let Node exit before slow hooks finish.
+    setTimeout(() => {
       log.error("shutdown timed out");
       process.exit(1);
     }, timeoutMs);
-    timer.unref();
     for (const hook of hooks.reverse()) {
       try {
         await hook();

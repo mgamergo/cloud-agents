@@ -10,7 +10,13 @@ export async function startTestDb(): Promise<TestDb> {
   const container: StartedPostgreSqlContainer = await new PostgreSqlContainer("postgres:18-alpine").start();
   const url = container.getConnectionUri();
   const pool = createPool(url, { max: 20, application: "test" });
-  await migrate(pool);
+  try {
+    await migrate(pool);
+  } catch (err) {
+    await pool.end().catch(() => {});
+    await container.stop().catch(() => {});
+    throw err;
+  }
   return {
     pool,
     url,

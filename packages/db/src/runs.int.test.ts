@@ -91,3 +91,22 @@ describe("transition (compare-and-set)", () => {
     });
   });
 });
+
+describe("transition guards", () => {
+  it("refuses an explicit source state that the state machine does not allow", async () => {
+    const { runId } = await seedRun(db.pool);
+    await expect(transition(db.pool, { runId, to: "RUNNING", from: ["SUCCEEDED"] })).rejects.toThrow(
+      /illegal/,
+    );
+  });
+
+  it("assigns lease_expires_at once even when a terminal transition also sets it", async () => {
+    const { runId } = await seedRun(db.pool);
+    const r = await transition(db.pool, {
+      runId,
+      to: "FAILED",
+      set: { leaseExpiresAt: null, errorCode: "agent_error" },
+    });
+    expect(r?.status).toBe("FAILED");
+  });
+});

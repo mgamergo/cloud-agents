@@ -10,15 +10,19 @@ pg.types.setTypeParser(pg.types.builtins.INT8, (v) => Number(v));
 
 export function createPool(
   connectionString: string,
-  opts: { max?: number; application?: string } = {},
+  opts: { max?: number; application?: string; onError?: (err: Error) => void } = {},
 ): Pool {
-  return new pg.Pool({
+  const pool = new pg.Pool({
     connectionString,
     max: opts.max ?? 10,
     application_name: opts.application ?? "cloud-agents",
     // Fail fast instead of queueing forever when Postgres is unreachable.
     connectionTimeoutMillis: 5_000,
   });
+  // An idle client that loses its connection emits "error" on the pool. Without a listener, Node treats it
+  // as an uncaught exception and the process dies. The pool has already discarded the broken client.
+  pool.on("error", opts.onError ?? ((err) => console.error("postgres idle client error:", err.message)));
+  return pool;
 }
 
 /** Runs `fn` in a transaction. Commits on success, rolls back on any throw. */

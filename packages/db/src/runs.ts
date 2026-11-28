@@ -84,24 +84,32 @@ export type TransitionArgs = {
  * writer moved the run first. Null is a normal outcome that callers must handle, not an error.
  */
 export async function transition(q: Queryable, args: TransitionArgs): Promise<RunRow | null> {
-  const from = args.from ?? sourcesOf(args.to);
+  const legal = sourcesOf(args.to);
+  const from = args.from ?? legal;
+  const illegal = from.filter((s) => !legal.includes(s));
+  if (illegal.length) throw new Error(`illegal transition ${illegal.join("|")} -> ${args.to}`);
+
   const params: unknown[] = [args.runId, args.to, from];
-  const sets = ["status = $2"];
+  // Keyed by column, so each column is assigned once even when `set` overlaps the terminal defaults.
+  const sets = new Map<string, string>([["status", "$2"]]);
+  // A terminal run has no lease. worker_id is kept, as a record of who finished it.
+  if (TERMINAL_TARGETS.has(args.to)) {
+    sets.set("finished_at", "now()");
+    sets.set("lease_expires_at", "NULL");
+  }
   for (const [key, value] of Object.entries(args.set ?? {})) {
     const col = SETTABLE[key as keyof typeof SETTABLE];
     if (!col) throw new Error(`column ${key} cannot be set by a transition`);
     params.push(value);
-    sets.push(`${col} = $${params.length}`);
+    sets.set(col, `$${params.length}`);
   }
-  // A terminal run has no lease. worker_id is kept, as a record of who finished it.
-  if (TERMINAL_TARGETS.has(args.to)) sets.push("finished_at = now()", "lease_expires_at = NULL");
   let fence = "";
   if (args.workerId !== undefined) {
     params.push(args.workerId);
     fence = ` AND r.worker_id = $${params.length}`;
   }
   const { rows } = await q.query<RunRow>(
-    `UPDATE runs r SET ${sets.join(", ")}
+    `UPDATE runs r SET ${[...sets].map(([col, v]) => `${col} = ${v}`).join(", ")}
       WHERE r.id = $1 AND r.status = ANY($3::run_status[])${fence}
       RETURNING ${RUN_COLUMNS}`,
     params,

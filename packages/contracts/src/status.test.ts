@@ -50,3 +50,24 @@ describe("run state machine", () => {
     expect(isRetryable("budget_exceeded")).toBe(false);
   });
 });
+
+describe("BranchName", () => {
+  it("accepts ordinary branch names and rejects names git would refuse", async () => {
+    const { BranchName } = await import("./api.ts");
+    for (const ok of ["main", "feature/work", "release-1.2", "agent/abc-a1"])
+      expect(BranchName.safeParse(ok).success).toBe(true);
+    for (const bad of [
+      "main.lock",
+      "feature//work",
+      "/main",
+      "main/",
+      "main.",
+      "-x",
+      "a..b",
+      ".hidden",
+      "a b",
+    ]) {
+      expect(BranchName.safeParse(bad).success, bad).toBe(false);
+    }
+  });
+});

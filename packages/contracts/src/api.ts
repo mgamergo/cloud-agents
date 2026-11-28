@@ -4,12 +4,24 @@ import { ErrorCode, RunStatus } from "./status.ts";
 /** `owner/name`, as GitHub writes it. */
 export const RepoFullName = z.string().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, "expected owner/name");
 
-/** A git ref name we are willing to pass to git. Stricter than git itself, on purpose. */
+/**
+ * A git branch name we are willing to pass to git. Stricter than `git check-ref-format`, on purpose: only
+ * [A-Za-z0-9._/-], no leading dash, no empty or dot-leading components (so no leading, trailing or double
+ * slash), no `..`, no trailing dot, and no component ending in `.lock`.
+ */
 export const BranchName = z
   .string()
   .min(1)
   .max(200)
-  .regex(/^(?!-)(?!.*\.\.)[A-Za-z0-9._/-]+$/, "invalid branch name");
+  .regex(/^[A-Za-z0-9._/-]+$/, "invalid branch name")
+  .refine(
+    (b) =>
+      !b.startsWith("-") &&
+      !b.includes("..") &&
+      !b.endsWith(".") &&
+      b.split("/").every((c) => c.length > 0 && !c.startsWith(".") && !c.endsWith(".lock")),
+    "invalid branch name",
+  );
 
 export const CreateTaskBody = z.object({
   repo: RepoFullName,
