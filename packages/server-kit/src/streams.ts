@@ -4,13 +4,18 @@ import { Redis } from "ioredis";
 export { Redis };
 
 /**
- * Two streams per event, written in one MULTI (see docs/adr/0005):
+ * Two streams (see docs/adr/0005):
  *
  * - `run:{id}:events`  every event of one run, ephemeral deltas included. A capped log that live viewers
  *                      tail with XREAD. Trimmed to ~5000 entries and expired a day after the run ends.
  * - `persist:{shard}`  persistable events of every run, sharded by run id. A work queue drained by the
  *                      persistor consumer group. Never trimmed by length (that would drop unprocessed
  *                      work); the persistor deletes entries after acking them.
+ *
+ * A persistable event reaches the live stream only after the persist stream accepts it. This keeps
+ * lastStreamSeq from acknowledging a persistable event that could be lost. If the live write fails,
+ * the adapter resends the unacked event and Postgres ignores the duplicate. Ordered writes take two
+ * round trips for persistable events and avoid the cross-slot MULTI Redis Cluster would reject.
  */
 export const PERSIST_SHARDS = 8;
 export const PERSIST_GROUP = "persistors";
@@ -43,28 +48,25 @@ export function createRedis(url: string, name: string): Redis {
 }
 
 /**
- * Appends one event to both streams atomically: both appends happen or neither does. Throws on failure, so
- * the caller does not ack, and the adapter keeps the event and resends it.
+ * Writes persistable events to the persist stream before the live stream, so lastStreamSeq only
+ * covers persistable events accepted for persistence. If the second write fails, the adapter
+ * resends the unacked event and Postgres ignores the duplicate. The two writes take two round trips
+ * and avoid a cross-slot MULTI in Redis Cluster. Ephemeral events only go to the live stream.
  */
 export async function appendEvent(redis: Redis, ev: RunEvent): Promise<void> {
   const data = JSON.stringify(ev);
-  const tx = redis
-    .multi()
-    .xadd(
-      keys.runEvents(ev.runId),
-      "MAXLEN",
-      "~",
-      RUN_STREAM_MAXLEN,
-      "*",
-      "seq",
-      String(ev.seq),
-      "data",
-      data,
-    );
-  if (!ev.ephemeral) tx.xadd(keys.persist(shardOf(ev.runId)), "*", "data", data);
-  const results = await tx.exec();
-  const failed = results?.find(([err]) => err);
-  if (!results || failed) throw failed?.[0] ?? new Error("redis transaction aborted");
+  if (!ev.ephemeral) await redis.xadd(keys.persist(shardOf(ev.runId)), "*", "data", data);
+  await redis.xadd(
+    keys.runEvents(ev.runId),
+    "MAXLEN",
+    "~",
+    RUN_STREAM_MAXLEN,
+    "*",
+    "seq",
+    String(ev.seq),
+    "data",
+    data,
+  );
 }
 
 /**

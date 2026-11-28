@@ -19,11 +19,13 @@ The sandbox is untrusted and holds no database or Redis credentials.
    No inbound ports on sandboxes.
 2. **The adapter numbers events** (`seq`, per run, single writer) and keeps every persistable event until
    the gateway acks it. It resends unacked events after every reconnect.
-3. **The gateway writes each event to two streams in one `MULTI`**, then acks:
-   - `run:{id}:events`: every event of one run, capped (`MAXLEN ~ 5000`), for live viewers (`XREAD`).
-   - `persist:{hash(run) % 8}`: persistable events of all runs, sharded, a work queue for a consumer group.
-   It acks only after `EXEC` succeeds. Acking earlier would let a gateway crash lose an event the adapter has
-   already forgotten.
+3. **For persistable events, the gateway writes the persist stream first, then the live stream, then acks.**
+   - `persist:{hash(run) % 8}` shards persistable events from all runs. A consumer group drains each shard.
+   - `run:{id}:events` holds every event of one run for live viewers (`XREAD`), capped by `MAXLEN ~ 5000`.
+
+   The gateway uses the live stream to report which events it has stored when the adapter reconnects.
+   Writing the persist stream first keeps a failed persist write out of that report. If the live write
+   fails, the adapter resends the unacked event and Postgres ignores the duplicate.
 4. **Persistors** (a consumer group, `XREADGROUP`) batch-insert into `run_events` with
    `ON CONFLICT (run_id, seq) DO NOTHING`, then `XACK` + `XDEL`. A crashed persistor's pending entries are
    taken over with `XAUTOCLAIM`. Entries delivered more than 5 times, or malformed, go to `persist:dlq`.
@@ -54,5 +56,4 @@ reading one run, sharded for processing all runs.
   The finalizer repairs this from the uploaded `transcript.jsonl` (end-of-run reconciliation, phase 6).
 - The persist streams are never trimmed by length, because that would silently drop unprocessed work.
   Memory is freed by `XDEL` after ack.
-- Redis Cluster would reject the cross-slot `MULTI`. The fix then is hash tags or two ordered writes
-  (persist first); see the scaling notes.
+- Ordered writes replace `MULTI` and keep the two keys independent, so Redis Cluster needs no hash tags.
