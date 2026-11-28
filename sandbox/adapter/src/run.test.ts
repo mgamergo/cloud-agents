@@ -69,31 +69,40 @@ async function run(prompt: string) {
 }
 
 describe("executeRun against the mock model", () => {
-  it("fixes the seeded bug and reports done with the diff and a complete transcript", async () => {
-    const { outcome, link, out } = await run("Fix the failing test");
-    expect(outcome).toEqual({ kind: "done" });
-    const done = link.finished[0];
-    expect(done).toMatchObject({
-      type: "done",
-      changedFiles: ["src/math.js"],
-      baseSha: expect.stringMatching(/^[0-9a-f]{40}$/),
-    });
-    expect(await readFile(path.join(out, "diff.patch"), "utf8")).toContain("+  return a + b;");
+  // BashSession needs a POSIX bash; on Windows "bash" may resolve to WSL. CI runs these on Linux.
+  it.skipIf(process.platform === "win32")(
+    "fixes the seeded bug and reports done with the diff and a complete transcript",
+    async () => {
+      const { outcome, link, out } = await run("Fix the failing test");
+      expect(outcome).toEqual({ kind: "done" });
+      const done = link.finished[0];
+      expect(done).toMatchObject({
+        type: "done",
+        changedFiles: ["src/math.js"],
+        baseSha: expect.stringMatching(/^[0-9a-f]{40}$/),
+      });
+      expect(await readFile(path.join(out, "diff.patch"), "utf8")).toContain("+  return a + b;");
 
-    const transcript = (await readFile(path.join(out, "transcript.jsonl"), "utf8"))
-      .trim()
-      .split("\n")
-      .map((l) => JSON.parse(l));
-    expect(transcript.at(-1)).toMatchObject({ type: "done" });
-    expect(transcript.every((e) => e.ephemeral === false)).toBe(true);
-    expect(transcript.at(-1).seq).toBe(done?.lastSeq);
-  }, 60_000);
+      const transcript = (await readFile(path.join(out, "transcript.jsonl"), "utf8"))
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l));
+      expect(transcript.at(-1)).toMatchObject({ type: "done" });
+      expect(transcript.every((e) => e.ephemeral === false)).toBe(true);
+      expect(transcript.at(-1).seq).toBe(done?.lastSeq);
+    },
+    60_000,
+  );
 
-  it("reports an empty diff as a valid result", async () => {
-    const { outcome, link } = await run("[mock:noop] look around");
-    expect(outcome).toEqual({ kind: "done" });
-    expect(link.finished[0]).toMatchObject({ type: "done", diffKey: null, changedFiles: [] });
-  }, 60_000);
+  it.skipIf(process.platform === "win32")(
+    "reports an empty diff as a valid result",
+    async () => {
+      const { outcome, link } = await run("[mock:noop] look around");
+      expect(outcome).toEqual({ kind: "done" });
+      expect(link.finished[0]).toMatchObject({ type: "done", diffKey: null, changedFiles: [] });
+    },
+    60_000,
+  );
 
   it("reports a refusal as a non-retryable failure", async () => {
     const { outcome, link } = await run("[mock:refuse]");
