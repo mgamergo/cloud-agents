@@ -1,0 +1,12 @@
+:8000 {
+  handle /v1/* {
+    reverse_proxy api:3001 {
+      flush_interval -1   # server-sent events must not be buffered
+    }
+  }
+  handle {
+    root * /srv
+    try_files {path} /index.html
+    file_server
+  }
+}
