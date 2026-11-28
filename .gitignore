@@ -1,0 +1,28 @@
+# Dependencies and build output
+node_modules/
+dist/
+*.tsbuildinfo
+coverage/
+.vite/
+
+# Local secrets and environment
+.env
+.env.*
+!.env.example
+infra/secrets/
+
+# Agent reference files (local only, see AGENTS.md)
+AGENTS.md
+CLAUDE.md
+.claude/
+
+# Personal study material: the learning docs and the original design guide
+study/
+docs/guide/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.log
