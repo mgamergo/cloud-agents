@@ -6,6 +6,7 @@ import {
   type FailMsg,
   GatewayToSandbox,
   type RunSpec,
+  type RunStatus,
   type SandboxToGateway,
 } from "@ca/contracts";
 import { type RawData, WebSocket } from "ws";
@@ -23,6 +24,7 @@ export type GatewayLinkOptions = {
   initialBackoffMs?: number;
   maxBackoffMs?: number;
   heartbeatMs?: number;
+  welcomeTimeoutMs?: number;
   finishTimeoutMs?: number;
   uploadAttempts?: number;
 };
@@ -47,10 +49,12 @@ export class GatewayLink implements Link {
 
   private socket?: WebSocket;
   private heartbeat?: NodeJS.Timeout;
+  private welcomeTimer?: NodeJS.Timeout;
   private reconnect?: NodeJS.Timeout;
   private handlers?: LinkHandlers;
   private starting?: { resolve: (spec: RunSpec) => void; reject: (err: Error) => void };
   private pendingFinish?: { msg: DoneMsg | FailMsg; settle: (err?: Error) => void };
+  private lastRejectStatus?: RunStatus;
   private attempt = 0;
   private ready = false;
   private closedByUs = false;
@@ -78,6 +82,8 @@ export class GatewayLink implements Link {
   /** Uploads an artifact, retrying network and server failures. */
   async upload(kind: ArtifactKind, body: string): Promise<string> {
     const { url, runId, token, uploadAttempts = 5 } = this.options;
+    // Authorization carries the run token. Use ws:// and http:// only on the platform's private
+    // sandbox network (Docker's internal network locally). Elsewhere use wss:// and https://.
     const httpBase = url.replace(/^ws(s?):\/\//, "http$1://");
     const endpoint = `${httpBase}/v1/runs/${runId}/artifacts/${kind}`;
     for (let attempt = 0; ; attempt++) {
@@ -126,6 +132,7 @@ export class GatewayLink implements Link {
     this.closedByUs = true;
     this.ready = false;
     clearInterval(this.heartbeat);
+    clearTimeout(this.welcomeTimer);
     clearTimeout(this.reconnect);
     const socket = this.socket;
     if (socket?.readyState === WebSocket.OPEN || socket?.readyState === WebSocket.CONNECTING) {
@@ -133,15 +140,33 @@ export class GatewayLink implements Link {
     }
   }
 
+  shutdown(reason: string): void {
+    if (!this.cancelled.aborted) this.abort.abort(reason);
+    this.close();
+  }
+
   private backoff(attempt: number): number {
     return backoffDelay(attempt, this.options.initialBackoffMs ?? 500, this.options.maxBackoffMs ?? 15_000);
   }
 
   private connect(): void {
-    const { url, runId, token, adapterVersion, heartbeatMs = 10_000, log } = this.options;
-    const socket = new WebSocket(`${url}/v1/sandbox`, { headers: { authorization: `Bearer ${token}` } });
+    const {
+      url,
+      runId,
+      token,
+      adapterVersion,
+      heartbeatMs = 10_000,
+      welcomeTimeoutMs = 30_000,
+      log,
+    } = this.options;
+    const socket = new WebSocket(`${url}/v1/sandbox`, {
+      headers: { authorization: `Bearer ${token}` },
+      handshakeTimeout: welcomeTimeoutMs,
+    });
     this.socket = socket;
+    this.lastRejectStatus = undefined;
     socket.on("open", () => {
+      this.welcomeTimer = setTimeout(() => socket.terminate(), welcomeTimeoutMs);
       socket.send(JSON.stringify({ type: "hello", runId, adapterVersion } satisfies SandboxToGateway));
       this.heartbeat = setInterval(() => {
         if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "heartbeat" }));
@@ -172,6 +197,7 @@ export class GatewayLink implements Link {
     const msg = parsed.data;
     switch (msg.type) {
       case "welcome":
+        clearTimeout(this.welcomeTimer);
         this.ready = true;
         this.attempt = 0;
         // Replay must run synchronously before delivering a pending finish or releasing start.
@@ -191,6 +217,7 @@ export class GatewayLink implements Link {
         this.pendingFinish?.settle();
         break;
       case "reject":
+        this.lastRejectStatus = msg.status;
         this.options.log?.(`gateway rejected the run: ${msg.reason}`);
         break;
     }
@@ -200,11 +227,24 @@ export class GatewayLink implements Link {
     this.ready = false;
     this.socket = undefined;
     clearInterval(this.heartbeat);
+    clearTimeout(this.welcomeTimer);
     if (this.closedByUs || this.finished) return;
     if (code === CloseCode.Rejected || code === CloseCode.BadMessage) {
       const message = `rejected by the gateway: ${reason}`;
-      if (this.pendingFinish) {
-        this.pendingFinish.settle();
+      const { pendingFinish, lastRejectStatus: status } = this;
+      if (pendingFinish) {
+        const type = pendingFinish.msg.type;
+        const applied =
+          type === "done"
+            ? status === "FINALIZING" || status === "SUCCEEDED"
+            : status === "FAILED" || status === "TIMED_OUT";
+        if (applied) {
+          pendingFinish.settle();
+        } else {
+          const reason = `the gateway rejected the run (status ${status ?? "unknown"}) before acknowledging ${type}`;
+          pendingFinish.settle(new Error(reason));
+          this.abort.abort(reason);
+        }
         this.options.log?.(message);
       } else {
         this.abort.abort(message);

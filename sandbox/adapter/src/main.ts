@@ -79,6 +79,8 @@ if (values.local) {
       .object({
         RUN_ID: z.uuid(),
         RUN_TOKEN: z.string().min(1),
+        // Authorization carries the run token. Use ws:// and http:// only on the platform's private
+        // sandbox network (Docker's internal network locally). Elsewhere use wss:// and https://.
         GATEWAY_URL: z.string().regex(/^wss?:\/\//),
         LLM_BASE_URL: z.url(),
         GIT_BASE_URL: z.url(),
@@ -99,7 +101,10 @@ if (values.local) {
         adapterVersion: ADAPTER_VERSION,
         log: (m) => console.error(m),
       });
-      process.on("SIGTERM", () => link?.close());
+      process.on("SIGTERM", () => {
+        link?.shutdown("received SIGTERM");
+        setTimeout(() => process.exit(143), 10_000).unref();
+      });
       const client = new Anthropic({ baseURL: env.LLM_BASE_URL, apiKey: env.RUN_TOKEN, maxRetries: 4 });
       const outcome = await executeRun({
         runId: env.RUN_ID,

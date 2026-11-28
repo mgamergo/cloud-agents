@@ -5,12 +5,13 @@ import {
   type DoneMsg,
   type GatewayToSandbox,
   type RunSpec,
+  type RunStatus,
   SandboxToGateway,
 } from "@ca/contracts";
 import { afterEach, expect, it } from "vitest";
 import { type WebSocket, WebSocketServer } from "ws";
 import { Emitter } from "./emitter.ts";
-import { backoffDelay, GatewayLink } from "./gateway-link.ts";
+import { backoffDelay, GatewayLink, type GatewayLinkOptions } from "./gateway-link.ts";
 
 const runId = crypto.randomUUID();
 const spec: RunSpec = {
@@ -24,6 +25,17 @@ const spec: RunSpec = {
   deadlineAt: new Date(Date.now() + 60_000).toISOString(),
 };
 const handlers = { onAck() {}, onResume() {} };
+const done: DoneMsg = {
+  type: "done",
+  summary: "complete",
+  changedFiles: [],
+  baseSha: "abc",
+  diffKey: null,
+  transcriptKey: "runs/x/transcript.jsonl",
+  lastSeq: 0,
+};
+
+type TestLinkOptions = Pick<GatewayLinkOptions, "welcomeTimeoutMs" | "maxBackoffMs">;
 
 let wsServer: WebSocketServer | undefined;
 let httpServer: Server | undefined;
@@ -45,7 +57,7 @@ afterEach(async () => {
   }
 });
 
-function linkTo(server: WebSocketServer | Server): GatewayLink {
+function linkTo(server: WebSocketServer | Server, options?: TestLinkOptions): GatewayLink {
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("expected a TCP server address");
   link = new GatewayLink({
@@ -55,11 +67,15 @@ function linkTo(server: WebSocketServer | Server): GatewayLink {
     adapterVersion: "test",
     initialBackoffMs: 10,
     maxBackoffMs: 50,
+    ...options,
   });
   return link;
 }
 
-async function startGateway(receive: (socket: WebSocket, msg: SandboxToGateway, connection: number) => void) {
+async function startGateway(
+  receive: (socket: WebSocket, msg: SandboxToGateway, connection: number) => void,
+  options?: TestLinkOptions,
+) {
   const server = new WebSocketServer({ port: 0 });
   wsServer = server;
   let connections = 0;
@@ -70,11 +86,26 @@ async function startGateway(receive: (socket: WebSocket, msg: SandboxToGateway, 
     );
   });
   await new Promise<void>((resolve) => server.once("listening", resolve));
-  return { client: linkTo(server), connections: () => connections };
+  return { client: linkTo(server, options), connections: () => connections };
 }
 
 function send(socket: WebSocket, msg: GatewayToSandbox): void {
   socket.send(JSON.stringify(msg));
+}
+
+async function startGatewayWithFinishRejection(status: RunStatus) {
+  return startGateway((socket, msg, connection) => {
+    if (msg.type === "hello") {
+      if (connection === 1) {
+        send(socket, { type: "welcome", spec, ackedUpTo: 0 });
+      } else {
+        const reason = `run is ${status}`;
+        send(socket, { type: "reject", reason, status });
+        socket.close(CloseCode.Rejected, reason);
+      }
+    }
+    if (msg.type === "done") socket.terminate();
+  });
 }
 
 it("caps exponential backoff and applies full jitter", () => {
@@ -82,6 +113,12 @@ it("caps exponential backoff and applies full jitter", () => {
     500, 1000, 2000, 4000, 15_000,
   ]);
   expect(backoffDelay(3, 500, 15_000, () => 0)).toBe(0);
+});
+
+it("reconnects when the gateway never sends welcome", async () => {
+  const { client, connections } = await startGateway(() => {}, { welcomeTimeoutMs: 100, maxBackoffMs: 20 });
+  void client.start(handlers);
+  await expect.poll(connections, { timeout: 1000 }).toBeGreaterThanOrEqual(2);
 });
 
 it("resends unacked events after a reconnect, before any new event", async () => {
@@ -143,19 +180,26 @@ it("finish is resent after a reconnect until acked", async () => {
     }
   });
   await client.start(handlers);
-  const done: DoneMsg = {
-    type: "done",
-    summary: "complete",
-    changedFiles: [],
-    baseSha: "abc",
-    diffKey: null,
-    transcriptKey: "runs/x/transcript.jsonl",
-    lastSeq: 0,
-  };
   await expect(client.finish(done)).resolves.toBeUndefined();
   expect(received).toEqual([done, done]);
   await delay(300);
   expect(connections()).toBe(2);
+});
+
+it("resolves pending done when reconnect is rejected with SUCCEEDED", async () => {
+  const { client } = await startGatewayWithFinishRejection("SUCCEEDED");
+  await client.start(handlers);
+  await expect(client.finish(done)).resolves.toBeUndefined();
+  expect(client.cancelled.aborted).toBe(false);
+});
+
+it("rejects pending done and aborts when reconnect is rejected with CANCELLED", async () => {
+  const { client } = await startGatewayWithFinishRejection("CANCELLED");
+  await client.start(handlers);
+  const reason = "the gateway rejected the run (status CANCELLED) before acknowledging done";
+  await expect(client.finish(done)).rejects.toThrow(reason);
+  expect(client.cancelled.aborted).toBe(true);
+  expect(client.cancelled.reason).toBe(reason);
 });
 
 it("cancel control aborts the signal", async () => {
@@ -167,6 +211,16 @@ it("cancel control aborts the signal", async () => {
   await client.start(handlers);
   await expect.poll(() => client.cancelled.aborted).toBe(true);
   expect(client.cancelled.reason).toBe("cancelled by the platform");
+});
+
+it("shutdown aborts the signal", async () => {
+  const { client } = await startGateway((socket, msg) => {
+    if (msg.type === "hello") send(socket, { type: "welcome", spec, ackedUpTo: 0 });
+  });
+  await client.start(handlers);
+  client.shutdown("received SIGTERM");
+  expect(client.cancelled.aborted).toBe(true);
+  expect(client.cancelled.reason).toBe("received SIGTERM");
 });
 
 it("upload retries 5xx and returns the key", async () => {
