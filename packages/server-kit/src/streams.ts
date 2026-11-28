@@ -1,0 +1,94 @@
+import { type RunEvent, RunEvent as RunEventSchema } from "@ca/contracts";
+import { Redis } from "ioredis";
+
+export { Redis };
+
+/**
+ * Two streams per event, written in one MULTI (see docs/adr/0005):
+ *
+ * - `run:{id}:events`  every event of one run, ephemeral deltas included. A capped log that live viewers
+ *                      tail with XREAD. Trimmed to ~5000 entries and expired a day after the run ends.
+ * - `persist:{shard}`  persistable events of every run, sharded by run id. A work queue drained by the
+ *                      persistor consumer group. Never trimmed by length (that would drop unprocessed
+ *                      work); the persistor deletes entries after acking them.
+ */
+export const PERSIST_SHARDS = 8;
+export const PERSIST_GROUP = "persistors";
+export const PERSIST_DLQ = "persist:dlq";
+export const RUN_STREAM_MAXLEN = 5000;
+
+export const keys = {
+  runEvents: (runId: string) => `run:${runId}:events`,
+  persist: (shard: number) => `persist:${shard}`,
+  allPersist: () => Array.from({ length: PERSIST_SHARDS }, (_, i) => `persist:${i}`),
+} as const;
+
+/** FNV-1a over the run id: stable across processes and languages, unlike a JS object hash. */
+export function shardOf(runId: string, shards = PERSIST_SHARDS): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < runId.length; i++) {
+    h ^= runId.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h % shards;
+}
+
+export function createRedis(url: string, name: string): Redis {
+  return new Redis(url, {
+    connectionName: name,
+    // Commands wait for a reconnect instead of failing instantly; the caller's own timeouts still apply.
+    maxRetriesPerRequest: 3,
+    enableAutoPipelining: false,
+  });
+}
+
+/**
+ * Appends one event to both streams atomically: both appends happen or neither does. Throws on failure, so
+ * the caller does not ack, and the adapter keeps the event and resends it.
+ */
+export async function appendEvent(redis: Redis, ev: RunEvent): Promise<void> {
+  const data = JSON.stringify(ev);
+  const tx = redis
+    .multi()
+    .xadd(
+      keys.runEvents(ev.runId),
+      "MAXLEN",
+      "~",
+      RUN_STREAM_MAXLEN,
+      "*",
+      "seq",
+      String(ev.seq),
+      "data",
+      data,
+    );
+  if (!ev.ephemeral) tx.xadd(keys.persist(shardOf(ev.runId)), "*", "data", data);
+  const results = await tx.exec();
+  const failed = results?.find(([err]) => err);
+  if (!results || failed) throw failed?.[0] ?? new Error("redis transaction aborted");
+}
+
+/** The highest seq already in a run's live stream, or 0. */
+export async function lastStreamSeq(redis: Redis, runId: string): Promise<number> {
+  const entries = await redis.xrevrange(keys.runEvents(runId), "+", "-", "COUNT", 1);
+  const fields = entries[0]?.[1];
+  if (!fields) return 0;
+  const i = fields.indexOf("seq");
+  return i >= 0 ? Number(fields[i + 1]) : 0;
+}
+
+/** Parses the `data` field of a stream entry. Returns null for a malformed entry. */
+export function parseEntry(fields: string[]): RunEvent | null {
+  const i = fields.indexOf("data");
+  if (i < 0) return null;
+  try {
+    const r = RunEventSchema.safeParse(JSON.parse(fields[i + 1] ?? ""));
+    return r.success ? r.data : null;
+  } catch {
+    return null;
+  }
+}
+
+/** After a run ends, keep its live stream for a day for late viewers, then let Redis drop it. */
+export async function expireRunStream(redis: Redis, runId: string, seconds = 24 * 3600): Promise<void> {
+  await redis.expire(keys.runEvents(runId), seconds);
+}
