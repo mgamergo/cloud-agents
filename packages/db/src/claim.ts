@@ -45,10 +45,10 @@ export async function claimNext(pool: Pool, opts: ClaimOptions): Promise<ClaimRe
     if (!count) throw new Error("Active run count returned no row");
 
     if (count.n >= opts.perOwnerLimit) {
-      await tx.query("UPDATE runs SET available_at = clock_timestamp() + make_interval(secs => $2) WHERE id = $1", [
-        candidate.id,
-        opts.deferSeconds,
-      ]);
+      await tx.query(
+        "UPDATE runs SET available_at = clock_timestamp() + make_interval(secs => $2) WHERE id = $1",
+        [candidate.id, opts.deferSeconds],
+      );
       return { kind: "deferred", runId: candidate.id };
     }
 
