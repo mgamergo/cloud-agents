@@ -1,5 +1,5 @@
-import type { RunStatus, TaskList } from "@ca/contracts";
-import { InfiniteQueryObserver, QueryClient } from "@tanstack/react-query";
+import type { RunStatus, StatusChange, TaskList } from "@ca/contracts";
+import { InfiniteQueryObserver, onlineManager, QueryClient } from "@tanstack/react-query";
 import { expect, it } from "vitest";
 import { updateDashboardStatus } from "./useDashboardStream";
 
@@ -124,6 +124,76 @@ it("keeps a stream update and the page the user requested", async () => {
     const pages = observer.getCurrentResult().data?.pages;
     expect(pages).toHaveLength(2);
     expect(pages?.[0]?.items[0]?.latestRun.status).toBe("FINALIZING");
+  } finally {
+    unsubscribe();
+    client.clear();
+  }
+});
+
+it("resumes a paused pagination request after a new status arrives", async () => {
+  const client = new QueryClient();
+  const wasOnline = onlineManager.isOnline();
+  const secondPage: TaskList = { items: [], nextCursor: null };
+  const observer = new InfiniteQueryObserver(client, {
+    queryKey: ["tasks"],
+    staleTime: Infinity,
+    initialPageParam: null,
+    initialData: { pages: [firstPage("RUNNING")], pageParams: [null] },
+    getNextPageParam: (last) => last.nextCursor,
+    queryFn: ({ pageParam }: { pageParam: string | null }) =>
+      pageParam === null ? firstPage("SUCCEEDED") : secondPage,
+  });
+  client.mount();
+  const unsubscribe = observer.subscribe(() => {});
+
+  try {
+    onlineManager.setOnline(false);
+    const loadMore = observer.fetchNextPage();
+    expect(observer.getCurrentResult().fetchStatus).toBe("paused");
+
+    const update = updateDashboardStatus(client, { taskId, runId, status: "SUCCEEDED" });
+    onlineManager.setOnline(true);
+    const [loaded] = await Promise.all([loadMore, update]);
+
+    expect(loaded.data?.pages).toHaveLength(2);
+    expect(observer.getCurrentResult().data?.pages[0]?.items[0]?.latestRun.status).toBe("SUCCEEDED");
+  } finally {
+    unsubscribe();
+    client.clear();
+    client.unmount();
+    onlineManager.setOnline(wasOnline);
+  }
+});
+
+it("keeps a failed pagination request visible after a duplicate status", async () => {
+  const client = new QueryClient();
+  const releaseNextPage = deferred();
+  const observer = new InfiniteQueryObserver(client, {
+    queryKey: ["tasks"],
+    retry: false,
+    staleTime: Infinity,
+    initialPageParam: null,
+    initialData: { pages: [firstPage("RUNNING")], pageParams: [null] },
+    getNextPageParam: (last) => last.nextCursor,
+    queryFn: async ({ pageParam }: { pageParam: string | null }) => {
+      if (pageParam === null) return firstPage("RUNNING");
+      await releaseNextPage.promise;
+      throw new Error("Page two unavailable");
+    },
+  });
+  const unsubscribe = observer.subscribe(() => {});
+
+  try {
+    const loadMore = observer.fetchNextPage();
+    const status: StatusChange = { taskId, runId, status: "FINALIZING" };
+    const update = updateDashboardStatus(client, status);
+    releaseNextPage.resolve();
+    const [loaded] = await Promise.all([loadMore, update]);
+
+    expect(loaded.isFetchNextPageError).toBe(true);
+    await updateDashboardStatus(client, status);
+    expect(observer.getCurrentResult().isFetchNextPageError).toBe(true);
+    expect(observer.getCurrentResult().data?.pages[0]?.items[0]?.latestRun.status).toBe("FINALIZING");
   } finally {
     unsubscribe();
     client.clear();
