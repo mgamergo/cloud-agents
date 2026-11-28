@@ -97,7 +97,7 @@ describe.skipIf(process.platform === "win32")("pipeline", () => {
       await pipeline.startPersistor();
     }
     const transcript = await transcriptFor(runId);
-    await waitFor(async () => (await countEvents(runId)) === transcript.length);
+    await expectPersisted(runId, transcript);
   }, 60_000);
 
   it("a cancel reaches the sandbox", async () => {
