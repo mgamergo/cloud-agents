@@ -1,0 +1,93 @@
+import { randomUUID } from "node:crypto";
+import { hostname } from "node:os";
+import { envs, loadEnv } from "@ca/server-kit";
+import { z } from "zod";
+
+/** Replica identity, sandbox settings, and scheduling limits. */
+export type OrchestratorConfig = {
+  workerId: string;
+  runTokenSecret: string;
+  sandbox: {
+    image: string;
+    network: string;
+    cpu: number;
+    memoryMb: number;
+    pidsLimit: number;
+    runtime?: string;
+  };
+  /** URLs as seen from inside a sandbox. */
+  sandboxEnv: { gatewayUrl: string; llmBaseUrl: string; gitBaseUrl: string };
+  maxConcurrent: number;
+  perOwnerLimit: number;
+  leaseSeconds: number;
+  deadlineMinutes: number;
+  deferSeconds: number;
+  claimPollMs: number;
+  heartbeatMs: number;
+  watchdogMs: number;
+  stallMinutes: number;
+  provisionMinutes: number;
+  selfFenceMs: number;
+};
+
+function positiveInt(fallback: number) {
+  return envs.int(fallback).refine((value) => value > 0, "must be positive");
+}
+
+/** Validates the environment and gives this process a fresh worker ID. */
+export function configFromEnv(env?: NodeJS.ProcessEnv): OrchestratorConfig {
+  const values = loadEnv(
+    {
+      RUN_TOKEN_SECRET: envs.secret(),
+      SANDBOX_IMAGE: z.string().min(1).default("cloud-agents/sandbox:dev"),
+      SANDBOX_NETWORK: z.string().min(1).default("cloud-agents_sandboxes"),
+      SANDBOX_CPU: z.coerce.number().positive().default(2),
+      SANDBOX_MEMORY_MB: positiveInt(4096),
+      SANDBOX_PIDS: positiveInt(512),
+      SANDBOX_RUNTIME: z.string().optional(),
+      SANDBOX_GATEWAY_URL: envs.url().default("ws://gateway:8080"),
+      SANDBOX_LLM_BASE_URL: envs.url().default("http://proxy:8080/llm"),
+      SANDBOX_GIT_BASE_URL: envs.url().default("http://proxy:8080/git"),
+      MAX_CONCURRENT: positiveInt(4),
+      PER_OWNER_LIMIT: positiveInt(3),
+      LEASE_SECONDS: positiveInt(30),
+      DEADLINE_MINUTES: positiveInt(60),
+      DEFER_SECONDS: positiveInt(10),
+      CLAIM_POLL_MS: positiveInt(2000),
+      HEARTBEAT_MS: positiveInt(10000),
+      WATCHDOG_MS: positiveInt(5000),
+      STALL_MINUTES: positiveInt(10),
+      PROVISION_MINUTES: positiveInt(2),
+      SELF_FENCE_MS: positiveInt(20000),
+    },
+    env,
+  );
+  return {
+    workerId: `${hostname()}-${randomUUID().slice(0, 8)}`,
+    runTokenSecret: values.RUN_TOKEN_SECRET,
+    sandbox: {
+      image: values.SANDBOX_IMAGE,
+      network: values.SANDBOX_NETWORK,
+      cpu: values.SANDBOX_CPU,
+      memoryMb: values.SANDBOX_MEMORY_MB,
+      pidsLimit: values.SANDBOX_PIDS,
+      ...(values.SANDBOX_RUNTIME === undefined ? {} : { runtime: values.SANDBOX_RUNTIME }),
+    },
+    sandboxEnv: {
+      gatewayUrl: values.SANDBOX_GATEWAY_URL,
+      llmBaseUrl: values.SANDBOX_LLM_BASE_URL,
+      gitBaseUrl: values.SANDBOX_GIT_BASE_URL,
+    },
+    maxConcurrent: values.MAX_CONCURRENT,
+    perOwnerLimit: values.PER_OWNER_LIMIT,
+    leaseSeconds: values.LEASE_SECONDS,
+    deadlineMinutes: values.DEADLINE_MINUTES,
+    deferSeconds: values.DEFER_SECONDS,
+    claimPollMs: values.CLAIM_POLL_MS,
+    heartbeatMs: values.HEARTBEAT_MS,
+    watchdogMs: values.WATCHDOG_MS,
+    stallMinutes: values.STALL_MINUTES,
+    provisionMinutes: values.PROVISION_MINUTES,
+    selfFenceMs: values.SELF_FENCE_MS,
+  };
+}
