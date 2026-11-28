@@ -313,3 +313,15 @@ it("/healthz needs no session", async () => {
   expect(response.statusCode).toBe(200);
   expect(z.object({ ok: z.literal(true) }).parse(response.json())).toEqual({ ok: true });
 });
+
+it("answers malformed JSON with 400, not 500", async () => {
+  const cookie = await login("json");
+  const res = await app.inject({
+    method: "POST",
+    url: "/v1/tasks",
+    headers: { cookie, "content-type": "application/json", "idempotency-key": crypto.randomUUID() },
+    payload: "{not json",
+  });
+  expect(res.statusCode).toBe(400);
+  expect(res.json()).toMatchObject({ error: "invalid_request" });
+});

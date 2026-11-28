@@ -42,6 +42,18 @@ export async function buildApp(deps: ApiDeps): Promise<FastifyInstance> {
       );
       return sendError(reply, "invalid_request", issues.join(". "));
     }
+    // Fastify's own client errors (malformed JSON, oversized body, wrong content type) carry a 4xx status.
+    if (
+      typeof err === "object" &&
+      err !== null &&
+      "statusCode" in err &&
+      typeof err.statusCode === "number"
+    ) {
+      if (err.statusCode >= 400 && err.statusCode < 500) {
+        const message = err instanceof Error ? err.message : "invalid request";
+        return sendError(reply, "invalid_request", message);
+      }
+    }
     request.log.error({ err }, "API request failed");
     return sendError(reply, "internal", "internal error");
   });
