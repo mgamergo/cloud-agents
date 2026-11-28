@@ -1,0 +1,47 @@
+# Local stack. `bun run infra:up` starts only the data stores (for running services on the host);
+# `bun run stack:up` builds and starts everything. Services are added here phase by phase.
+name: cloud-agents
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: agents
+      POSTGRES_PASSWORD: agents
+      POSTGRES_DB: agents
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agents"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:8-alpine
+    # AOF with fsync every second: at most ~1 s of acknowledged writes can be lost on a crash, which
+    # end-of-run transcript reconciliation repairs. noeviction: fail writes loudly instead of silently
+    # dropping stream keys when memory is full.
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec", "--maxmemory-policy", "noeviction"]
+    ports: ["6379:6379"]
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  s3:
+    # SeaweedFS as the local S3-compatible object store (MinIO stopped publishing community images
+    # in 2025; see docs/adr/0006). Services talk to it with the AWS SDK, exactly as they would to S3.
+    image: chrislusf/seaweedfs:4.55
+    command: ["server", "-dir=/data", "-s3", "-s3.port=8333", "-s3.config=/etc/seaweedfs/s3.json"]
+    ports: ["8333:8333"]
+    volumes:
+      - s3data:/data
+      - ./s3.json:/etc/seaweedfs/s3.json:ro
+
+volumes:
+  pgdata: {}
+  redisdata: {}
+  s3data: {}
