@@ -1,0 +1,123 @@
+import Docker from "dockerode";
+import {
+  LABELS,
+  type SandboxInfo,
+  type SandboxProvider,
+  type SandboxSpec,
+  type SandboxStatus,
+} from "./types.ts";
+
+/** Gives retries for the same run a deterministic container name. */
+export function containerName(runId: string): string {
+  return `run-${runId}`;
+}
+
+function statusCodeOf(err: unknown): number | undefined {
+  if (typeof err === "object" && err !== null && "statusCode" in err && typeof err.statusCode === "number") {
+    return err.statusCode;
+  }
+  return undefined;
+}
+
+/** Runs each sandbox as a hardened Docker container named run-<runId>. */
+export class DockerProvider implements SandboxProvider {
+  private readonly docker: Docker;
+
+  constructor(docker: Docker = new Docker()) {
+    this.docker = docker;
+  }
+
+  async create(spec: SandboxSpec): Promise<{ sandboxId: string }> {
+    const name = containerName(spec.runId);
+    const memoryBytes = spec.memoryMb * 1024 * 1024;
+    let container: Docker.Container;
+
+    try {
+      container = await this.docker.createContainer({
+        name,
+        Image: spec.image,
+        ...(spec.cmd === undefined ? {} : { Cmd: spec.cmd }),
+        User: "1000:1000",
+        // An anonymous volume: no name, so removing the container with v: true removes the workspace too.
+        Volumes: { "/workspace": {} },
+        WorkingDir: "/workspace",
+        Env: Object.entries(spec.env).map(([key, value]) => `${key}=${value}`),
+        Labels: { ...spec.labels, [LABELS.managed]: "true", [LABELS.runId]: spec.runId },
+        HostConfig: {
+          NanoCpus: Math.round(spec.cpu * 1e9),
+          Memory: memoryBytes,
+          MemorySwap: memoryBytes,
+          PidsLimit: spec.pidsLimit,
+          CapDrop: ["ALL"],
+          SecurityOpt: ["no-new-privileges"],
+          ReadonlyRootfs: true,
+          Tmpfs: {
+            "/tmp": "rw,nosuid,size=512m",
+            "/home/agent": "rw,nosuid,size=256m,uid=1000,gid=1000,mode=0755",
+          },
+          NetworkMode: spec.network,
+          RestartPolicy: { Name: "no" },
+          AutoRemove: false,
+          ...(spec.runtime === undefined ? {} : { Runtime: spec.runtime }),
+        },
+      });
+    } catch (err) {
+      if (statusCodeOf(err) !== 409) throw err;
+
+      const existing = this.docker.getContainer(name);
+      const info = await existing.inspect();
+      if (info.Config.Labels[LABELS.runId] !== spec.runId) {
+        throw new Error(`Container name ${name} belongs to a different container`);
+      }
+      // Never restart an existing sandbox that exited: that would run the agent a second time. The
+      // caller sees "exited" through status() and the watchdog or reaper deals with it.
+      return { sandboxId: info.Id };
+    }
+
+    await container.start();
+    return { sandboxId: container.id };
+  }
+
+  async destroy(sandboxId: string): Promise<void> {
+    try {
+      await this.docker.getContainer(sandboxId).remove({ force: true, v: true });
+    } catch (err) {
+      const statusCode = statusCodeOf(err);
+      if (statusCode === 404) return;
+      if (
+        statusCode === 409 &&
+        err instanceof Error &&
+        err.message.includes("removal of container") &&
+        err.message.includes("is already in progress")
+      ) {
+        return;
+      }
+      throw err;
+    }
+  }
+
+  async status(sandboxId: string): Promise<SandboxStatus> {
+    try {
+      const info = await this.docker.getContainer(sandboxId).inspect();
+      return info.State.Running ? "running" : "exited";
+    } catch (err) {
+      if (statusCodeOf(err) === 404) return "missing";
+      throw err;
+    }
+  }
+
+  async list(labels: Record<string, string> = {}): Promise<SandboxInfo[]> {
+    const containers = await this.docker.listContainers({
+      all: true,
+      filters: {
+        label: [`${LABELS.managed}=true`, ...Object.entries(labels).map(([key, value]) => `${key}=${value}`)],
+      },
+    });
+
+    return containers.flatMap((container) => {
+      const runId = container.Labels[LABELS.runId];
+      if (runId === undefined) return [];
+      return [{ sandboxId: container.Id, runId, createdAt: new Date(container.Created * 1000) }];
+    });
+  }
+}
