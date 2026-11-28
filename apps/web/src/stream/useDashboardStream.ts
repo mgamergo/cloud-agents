@@ -5,10 +5,27 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { openDashboardStream } from "../api";
 import { checkStreamSession, eventData } from "./eventData";
+import { resolveStatus } from "./reducer";
 
 const tasksQuery = { queryKey: ["tasks"] };
 
-export function updateDashboardStatus(queryClient: QueryClient, status: StatusChange) {
+function pendingPagination(queryClient: QueryClient) {
+  const state = queryClient.getQueryState(tasksQuery.queryKey);
+  if (state?.fetchStatus === "fetching" && state.fetchMeta?.fetchMore) {
+    return queryClient.refetchQueries(tasksQuery, { cancelRefetch: false });
+  }
+}
+
+async function refreshDashboard(queryClient: QueryClient) {
+  const pending = pendingPagination(queryClient);
+  if (pending) await pending;
+  await queryClient.invalidateQueries(tasksQuery);
+}
+
+export function updateDashboardStatus(
+  queryClient: QueryClient,
+  status: StatusChange,
+): Promise<void> | undefined {
   const isFetching = queryClient.isFetching(tasksQuery) > 0;
   let found = false;
   let needsRefresh = false;
@@ -20,7 +37,8 @@ export function updateDashboardStatus(queryClient: QueryClient, status: StatusCh
       );
       if (!match) return page;
       found = true;
-      if (match.latestRun.status === status.status) return page;
+      const current = match.latestRun.status;
+      if (current === status.status || resolveStatus(status.status, current) !== status.status) return page;
       if (
         isFetching ||
         isTerminal(status.status) ||
@@ -37,8 +55,11 @@ export function updateDashboardStatus(queryClient: QueryClient, status: StatusCh
     });
     return { ...cache, pages };
   });
-  // Replace a fetch that could have read an older status before this event arrived.
-  if (!found || needsRefresh) return queryClient.invalidateQueries(tasksQuery);
+  if (found && !needsRefresh) return;
+  const pending = pendingPagination(queryClient);
+  // Adding a page also writes the cached pages as they were when pagination started.
+  if (pending) return pending.then(() => updateDashboardStatus(queryClient, status));
+  return queryClient.invalidateQueries(tasksQuery);
 }
 
 export function useDashboardStream(ready: boolean) {
@@ -50,7 +71,7 @@ export function useDashboardStream(ready: boolean) {
 
     source.addEventListener("open", () => {
       // Reconnect snapshots omit runs that finished while disconnected.
-      void queryClient.invalidateQueries(tasksQuery);
+      void refreshDashboard(queryClient);
     });
     source.addEventListener(SSE_EVENTS.status, (event) => {
       const status = eventData(event, StatusChange);

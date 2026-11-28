@@ -91,3 +91,41 @@ it("keeps a stream update that arrives during a two-page reconnect refresh", asy
     client.clear();
   }
 });
+
+it("keeps a stream update and the page the user requested", async () => {
+  const client = new QueryClient();
+  const nextPageStarted = deferred();
+  const releaseNextPage = deferred();
+  const secondPage: TaskList = { items: [], nextCursor: null };
+  const observer = new InfiniteQueryObserver(client, {
+    queryKey: ["tasks"],
+    staleTime: Infinity,
+    initialPageParam: null,
+    initialData: { pages: [firstPage("RUNNING")], pageParams: [null] },
+    getNextPageParam: (last) => last.nextCursor,
+    queryFn: async ({ pageParam }: { pageParam: string | null }) => {
+      if (pageParam === null) return firstPage("RUNNING");
+      nextPageStarted.resolve();
+      await releaseNextPage.promise;
+      return secondPage;
+    },
+  });
+  const unsubscribe = observer.subscribe(() => {});
+
+  try {
+    const loadMore = observer.fetchNextPage();
+    await nextPageStarted.promise;
+    const update = updateDashboardStatus(client, { taskId, runId, status: "FINALIZING" });
+    expect(observer.getCurrentResult().data?.pages[0]?.items[0]?.latestRun.status).toBe("FINALIZING");
+    releaseNextPage.resolve();
+    const [loaded] = await Promise.all([loadMore, update]);
+
+    expect(loaded.data?.pages).toHaveLength(2);
+    const pages = observer.getCurrentResult().data?.pages;
+    expect(pages).toHaveLength(2);
+    expect(pages?.[0]?.items[0]?.latestRun.status).toBe("FINALIZING");
+  } finally {
+    unsubscribe();
+    client.clear();
+  }
+});
