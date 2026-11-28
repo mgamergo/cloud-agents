@@ -1,0 +1,130 @@
+import { createServer, type Server } from "node:http";
+import { CloseCode, type GatewayToSandbox } from "@ca/contracts";
+import { getRun, type Pool } from "@ca/db";
+import {
+  type BlobStore,
+  extractToken,
+  type Logger,
+  type Redis,
+  RunTokenError,
+  verifyRunToken,
+} from "@ca/server-kit";
+import { WebSocketServer } from "ws";
+import { handleArtifact } from "./artifacts.ts";
+import { CancelListener } from "./cancel-listener.ts";
+import { SandboxConnection } from "./connection.ts";
+import { ProgressTracker } from "./progress.ts";
+
+export type GatewayDeps = {
+  pool: Pool;
+  databaseUrl: string;
+  redis: Redis;
+  blobs: BlobStore;
+  log: Logger;
+  tokenSecret: string;
+  progressEveryMs?: number;
+};
+
+export type Gateway = { server: Server; listen(port: number): Promise<number>; close(): Promise<void> };
+
+/** Serves sandbox WebSockets, artifact uploads, and the health endpoint. */
+export async function createGateway(deps: GatewayDeps): Promise<Gateway> {
+  const { pool, databaseUrl, redis, log, tokenSecret } = deps;
+  const progress = new ProgressTracker(pool, log, deps.progressEveryMs ?? 2000);
+  progress.start();
+
+  const connections = new Set<SandboxConnection>();
+  const cancels = new CancelListener(databaseUrl, log, (runId) => {
+    for (const connection of connections) {
+      if (connection.runId === runId) connection.cancel();
+    }
+  });
+  await cancels.start();
+
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
+  const server = createServer(async (req, res) => {
+    try {
+      if (req.method === "GET" && req.url === "/healthz") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+        return;
+      }
+      if (await handleArtifact(req, res, deps)) return;
+      res.writeHead(404, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "not_found" }));
+    } catch (err) {
+      log.error({ err }, "http handler failed");
+      if (!res.headersSent) {
+        res.writeHead(500, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "internal_error" }));
+      }
+    }
+  });
+
+  server.on("upgrade", async (req, socket, head) => {
+    if (req.url?.split("?", 1)[0] !== "/v1/sandbox") {
+      socket.destroy();
+      return;
+    }
+    const onError = () => socket.destroy();
+    socket.on("error", onError);
+    try {
+      let runId: string | undefined;
+      let rejectReason = "invalid run token";
+      try {
+        const claims = await verifyRunToken(tokenSecret, extractToken(req.headers));
+        const run = await getRun(pool, claims.runId);
+        if (!run) rejectReason = "run not found";
+        else if (run.status === "PROVISIONING" || run.status === "RUNNING" || run.status === "FINALIZING") {
+          runId = claims.runId;
+        } else rejectReason = `run is ${run.status}`;
+      } catch (err) {
+        if (!(err instanceof RunTokenError)) throw err;
+      }
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        ws.on("error", (err) => log.warn({ err, runId }, "sandbox socket error"));
+        if (runId === undefined) {
+          ws.send(JSON.stringify({ type: "reject", reason: rejectReason } satisfies GatewayToSandbox));
+          ws.close(CloseCode.Rejected, rejectReason);
+          return;
+        }
+        const connection = new SandboxConnection(ws, runId, { pool, redis, log, progress });
+        connections.add(connection);
+        ws.on("close", () => connections.delete(connection));
+      });
+    } catch (err) {
+      log.error({ err }, "sandbox upgrade failed");
+      socket.destroy();
+    } finally {
+      socket.off("error", onError);
+    }
+  });
+
+  return {
+    server,
+    listen(port) {
+      return new Promise((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(port, () => {
+          server.off("error", reject);
+          const address = server.address();
+          if (address && typeof address !== "string") resolve(address.port);
+          else reject(new Error("gateway is not listening on a TCP port"));
+        });
+      });
+    },
+    async close() {
+      for (const ws of wss.clients) ws.terminate();
+      wss.close();
+      await progress.stop();
+      await cancels.stop();
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => {
+        server.close((err) => {
+          if (err) reject(err);
+          else resolve();
+        });
+      });
+    },
+  };
+}

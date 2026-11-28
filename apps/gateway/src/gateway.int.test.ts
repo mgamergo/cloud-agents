@@ -1,0 +1,315 @@
+import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import { CloseCode, GatewayToSandbox, objectKeys, type RunEvent, type SandboxToGateway } from "@ca/contracts";
+import { getRun, transition } from "@ca/db";
+import { seedRun, startTestDb, type TestDb } from "@ca/db/testing";
+import { createLogger, keys, MemoryBlobStore, parseEntry, shardOf, signRunToken } from "@ca/server-kit";
+import { startTestRedis, type TestRedis } from "@ca/server-kit/testing";
+import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
+import { WebSocket } from "ws";
+import { createGateway, type Gateway } from "./gateway.ts";
+
+const SECRET = "s".repeat(32);
+const clients = new Set<WebSocket>();
+let db: TestDb;
+let cache: TestRedis;
+let blobs: MemoryBlobStore;
+let gateway: Gateway;
+let port: number;
+
+beforeAll(async () => {
+  await Promise.all([
+    startTestDb().then((started) => {
+      db = started;
+    }),
+    startTestRedis().then((started) => {
+      cache = started;
+    }),
+  ]);
+  blobs = new MemoryBlobStore();
+  const log = createLogger("test");
+  log.level = "silent";
+  gateway = await createGateway({
+    pool: db.pool,
+    databaseUrl: db.url,
+    redis: cache.redis,
+    blobs,
+    log,
+    tokenSecret: SECRET,
+    progressEveryMs: 100,
+  });
+  port = await gateway.listen(0);
+});
+
+afterEach(() => {
+  for (const ws of clients) ws.terminate();
+});
+
+afterAll(async () => {
+  try {
+    await gateway?.close();
+  } finally {
+    await Promise.all([db?.stop(), cache?.stop()]);
+  }
+});
+
+async function provisioningRun() {
+  const { runId, taskId } = await seedRun(db.pool);
+  await transition(db.pool, { runId, to: "PROVISIONING", set: { workerId: "w1" } });
+  return { runId, taskId, token: await signRunToken(SECRET, runId, new Date(Date.now() + 600_000)) };
+}
+
+async function connect(token: string) {
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/v1/sandbox`, {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  clients.add(ws);
+  const messages: GatewayToSandbox[] = [];
+  const consumed = new Set<GatewayToSandbox>();
+  ws.on("message", (data) => messages.push(GatewayToSandbox.parse(JSON.parse(data.toString()))));
+  const closed = new Promise<{ code: number; reason: string }>((resolve) => {
+    ws.once("close", (code, reason) => {
+      clients.delete(ws);
+      resolve({ code, reason: reason.toString() });
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    ws.once("open", resolve);
+    ws.once("error", reject);
+    void closed.then(() => resolve());
+  });
+  return {
+    ws,
+    messages,
+    closed,
+    send(msg: SandboxToGateway) {
+      ws.send(JSON.stringify(msg));
+    },
+    async next<T extends GatewayToSandbox["type"]>(type: T, timeoutMs = 5000) {
+      const end = Date.now() + timeoutMs;
+      do {
+        const message = messages.find(
+          (msg): msg is Extract<GatewayToSandbox, { type: T }> => msg.type === type && !consumed.has(msg),
+        );
+        if (message) {
+          consumed.add(message);
+          return message;
+        }
+        await delay(10);
+      } while (Date.now() < end);
+      throw new Error(`timed out waiting for ${type}`);
+    },
+  };
+}
+
+async function hello(token: string, runId: string) {
+  const client = await connect(token);
+  client.send({ type: "hello", runId, adapterVersion: "test" });
+  return { client, welcome: await client.next("welcome") };
+}
+
+function ev(runId: string, seq: number, ephemeral = false): RunEvent {
+  const ts = new Date().toISOString();
+  if (ephemeral) {
+    return {
+      runId,
+      seq,
+      ts,
+      type: "message.delta",
+      ephemeral: true,
+      payload: { messageId: "t1", delta: "x" },
+    };
+  }
+  return { runId, seq, ts, type: "log", ephemeral: false, payload: { level: "info", message: `m${seq}` } };
+}
+
+async function persistedFor(runId: string) {
+  const entries = await cache.redis.xrange(keys.persist(shardOf(runId)), "-", "+");
+  return entries.map(([, fields]) => parseEntry(fields)).filter((event) => event?.runId === runId);
+}
+
+it("hello moves PROVISIONING to RUNNING and welcomes with the spec", async () => {
+  const { runId, token } = await provisioningRun();
+  const { welcome } = await hello(token, runId);
+  expect((await getRun(db.pool, runId))?.status).toBe("RUNNING");
+  expect(welcome.spec).toMatchObject({ repo: "acme/widgets", prompt: "fix the bug", runId });
+  expect(welcome.ackedUpTo).toBe(0);
+});
+
+it("stores events in both streams and acks cumulatively", async () => {
+  const { runId, token } = await provisioningRun();
+  const { client } = await hello(token, runId);
+  client.send({ type: "event", event: ev(runId, 1) });
+  client.send({ type: "event", event: ev(runId, 2, true) });
+  client.send({ type: "event", event: ev(runId, 3) });
+  for (const seq of [1, 2, 3]) expect((await client.next("ack")).upTo).toBe(seq);
+  expect(await cache.redis.xlen(keys.runEvents(runId))).toBe(3);
+  expect(await persistedFor(runId)).toHaveLength(2);
+});
+
+it("resumes after a reconnect with ackedUpTo", async () => {
+  const { runId, token } = await provisioningRun();
+  const { client } = await hello(token, runId);
+  for (const seq of [1, 2]) client.send({ type: "event", event: ev(runId, seq) });
+  for (const seq of [1, 2]) expect((await client.next("ack")).upTo).toBe(seq);
+  client.ws.close();
+  await client.closed;
+  const { welcome } = await hello(token, runId);
+  expect(welcome.ackedUpTo).toBe(2);
+  expect((await getRun(db.pool, runId))?.status).toBe("RUNNING");
+});
+
+it("rejects a bad token and a finished run", async () => {
+  const { runId } = await provisioningRun();
+  const expires = new Date(Date.now() + 600_000);
+  const bad = await connect(await signRunToken("x".repeat(32), runId, expires));
+  expect((await bad.next("reject")).reason).toBe("invalid run token");
+  expect((await bad.closed).code).toBe(CloseCode.Rejected);
+
+  const finished = await seedRun(db.pool);
+  await transition(db.pool, { runId: finished.runId, to: "FAILED" });
+  const terminal = await connect(await signRunToken(SECRET, finished.runId, expires));
+  expect((await terminal.next("reject")).reason).toBe("run is FAILED");
+  expect((await terminal.closed).code).toBe(CloseCode.Rejected);
+});
+
+it("rejects events for another run", async () => {
+  const { runId, token } = await provisioningRun();
+  const { client } = await hello(token, runId);
+  client.send({ type: "event", event: ev(randomUUID(), 1) });
+  expect((await client.closed).code).toBe(CloseCode.BadMessage);
+});
+
+it("accepts artifact uploads only with the run's own token", async () => {
+  const { runId, token } = await provisioningRun();
+  await hello(token, runId);
+  const url = `http://127.0.0.1:${port}/v1/runs/${runId}/artifacts/diff`;
+  const put = { method: "PUT", body: "diff --git a b" };
+  const response = await fetch(url, { ...put, headers: { authorization: `Bearer ${token}` } });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ key: objectKeys.diff(runId) });
+  expect(blobs.objects.get(objectKeys.diff(runId))).toBe("diff --git a b");
+
+  const other = await provisioningRun();
+  const forbidden = await fetch(url, { ...put, headers: { authorization: `Bearer ${other.token}` } });
+  expect(forbidden.status).toBe(403);
+  expect(await forbidden.json()).toMatchObject({ error: "forbidden" });
+  const unauthorized = await fetch(url, put);
+  expect(unauthorized.status).toBe(401);
+  expect(await unauthorized.json()).toMatchObject({ error: "unauthorized" });
+});
+
+it("done moves the run to FINALIZING once", async () => {
+  const { runId, token } = await provisioningRun();
+  const { client } = await hello(token, runId);
+  const done = {
+    type: "done",
+    summary: "s",
+    changedFiles: ["a.ts"],
+    baseSha: "abc",
+    diffKey: objectKeys.diff(runId),
+    transcriptKey: objectKeys.transcript(runId),
+    lastSeq: 0,
+  } satisfies SandboxToGateway;
+  client.send(done);
+  await client.next("done.ack");
+  expect((await client.closed).code).toBe(1000);
+  expect(await getRun(db.pool, runId)).toMatchObject({
+    status: "FINALIZING",
+    summary: "s",
+    baseSha: "abc",
+    diffObjectKey: done.diffKey,
+  });
+
+  const retry = await hello(token, runId);
+  retry.client.send(done);
+  await retry.client.next("done.ack");
+  expect((await retry.client.closed).code).toBe(1000);
+  expect((await getRun(db.pool, runId))?.status).toBe("FINALIZING");
+});
+
+it("fail with a retryable code queues the next attempt", async () => {
+  const cases = [
+    { code: "model_unavailable", runs: 2 },
+    { code: "refused", runs: 1 },
+  ] as const;
+  for (const { code, runs } of cases) {
+    const { runId, taskId, token } = await provisioningRun();
+    const { client } = await hello(token, runId);
+    client.send({ type: "fail", code, message: "down", lastSeq: 0 });
+    await client.next("done.ack");
+    expect(await getRun(db.pool, runId)).toMatchObject({ status: "FAILED", errorCode: code });
+    const { rows } = await db.pool.query<{ n: number }>(
+      "SELECT count(*)::int AS n FROM runs WHERE task_id = $1",
+      [taskId],
+    );
+    expect(rows[0]?.n).toBe(runs);
+  }
+});
+
+it("pushes cancel to the sandbox", async () => {
+  const { runId, token } = await provisioningRun();
+  const { client } = await hello(token, runId);
+  await transition(db.pool, { runId, to: "CANCELLING" });
+  expect((await client.next("control")).action).toBe("cancel");
+});
+
+it("records progress in batches", async () => {
+  const { runId, token } = await provisioningRun();
+  const { client } = await hello(token, runId);
+  for (const seq of [1, 2, 3, 4, 5]) client.send({ type: "event", event: ev(runId, seq) });
+  for (const seq of [1, 2, 3, 4, 5]) expect((await client.next("ack")).upTo).toBe(seq);
+  await delay(300);
+  const run = await getRun(db.pool, runId);
+  expect(run?.lastEventSeq).toBe(5);
+  expect(run?.lastEventAt).toBeInstanceOf(Date);
+});
+
+it("stops acking after a failed write", async () => {
+  const { runId, token } = await provisioningRun();
+  const { client } = await hello(token, runId);
+  const stream = keys.runEvents(runId);
+  await cache.redis.set(stream, "not-a-stream");
+  try {
+    client.send({ type: "event", event: ev(runId, 1) });
+    client.send({ type: "event", event: ev(runId, 2) });
+    expect((await client.closed).code).toBe(1011);
+    expect(client.messages.some((msg) => msg.type === "ack")).toBe(false);
+    expect((await persistedFor(runId)).some((event) => event?.seq === 2)).toBe(false);
+  } finally {
+    await cache.redis.del(stream);
+  }
+});
+
+it("never advertises the adapter's claimed lastSeq as stored", async () => {
+  const { runId, token } = await provisioningRun();
+  const { client } = await hello(token, runId);
+  client.send({ type: "event", event: ev(runId, 1) });
+  await client.next("ack");
+  // The adapter claims 50 events, but only seq 1 ever reached Redis.
+  client.send({
+    type: "done",
+    summary: "s",
+    changedFiles: [],
+    baseSha: "abc",
+    diffKey: null,
+    transcriptKey: objectKeys.transcript(runId),
+    lastSeq: 50,
+  });
+  await client.next("done.ack");
+  await client.closed;
+
+  const again = await hello(token, runId);
+  expect(again.welcome.ackedUpTo).toBe(1);
+  expect((await getRun(db.pool, runId))?.lastEventSeq).toBe(1);
+});
+
+it("ignores events queued behind a terminal message", async () => {
+  const { runId, token } = await provisioningRun();
+  const { client } = await hello(token, runId);
+  client.send({ type: "fail", code: "refused", message: "no", lastSeq: 0 });
+  client.send({ type: "event", event: ev(runId, 1) });
+  await client.next("done.ack");
+  await client.closed;
+  expect(await cache.redis.xlen(keys.runEvents(runId))).toBe(0);
+});
