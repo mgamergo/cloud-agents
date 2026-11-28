@@ -14,7 +14,10 @@ type DiffLine = {
   next: number | null;
 };
 type Hunk = { offset: number; header: string; lines: DiffLine[] };
-type DiffFile = { offset: number; path: string; hunks: Hunk[] };
+type FileOperation =
+  | { kind: "modified" | "added" | "deleted" }
+  | { kind: "renamed"; from: string };
+type DiffFile = { offset: number; path: string; operation: FileOperation; similarity?: number; hunks: Hunk[] };
 
 const gitEscapes: Record<string, string> = {
   a: "\x07",
@@ -51,7 +54,7 @@ function filePath(header: string) {
   return header;
 }
 
-function parseDiff(text: string): DiffFile[] {
+export function parseDiff(text: string): DiffFile[] {
   const files: DiffFile[] = [];
   let file: DiffFile | undefined;
   let hunk: Hunk | undefined;
@@ -60,7 +63,7 @@ function parseDiff(text: string): DiffFile[] {
 
   for (const [offset, line] of text.split(/\r?\n/).entries()) {
     if (line.startsWith("diff --git ")) {
-      file = { offset, path: filePath(line.slice(11)), hunks: [] };
+      file = { offset, path: filePath(line.slice(11)), operation: { kind: "modified" }, hunks: [] };
       files.push(file);
       hunk = undefined;
     } else if (file && line.startsWith("@@ ")) {
@@ -85,13 +88,44 @@ function parseDiff(text: string): DiffFile[] {
           hunk.lines.push({ offset, kind: "note", text: line, old: null, next: null });
           break;
       }
-    } else if (file && line.startsWith("+++ ") && line !== "+++ /dev/null") {
-      file.path = gitPath(line.slice(4).replace(/\t$/, "")).replace(/^b\//, "");
-    } else if (file && line.startsWith("rename to ")) {
-      file.path = gitPath(line.slice(10));
+    } else if (file) {
+      if (line.startsWith("+++ ") && line !== "+++ /dev/null") {
+        file.path = gitPath(line.slice(4).replace(/\t$/, "")).replace(/^b\//, "");
+      } else if (line.startsWith("new file mode ")) {
+        file.operation = { kind: "added" };
+      } else if (line.startsWith("deleted file mode ")) {
+        file.operation = { kind: "deleted" };
+      } else if (line.startsWith("rename from ")) {
+        file.operation = { kind: "renamed", from: gitPath(line.slice(12)) };
+      } else if (line.startsWith("rename to ")) {
+        file.path = gitPath(line.slice(10));
+      } else {
+        const similarity = /^similarity index (\d+)%$/.exec(line)?.[1];
+        if (similarity !== undefined) file.similarity = Number(similarity);
+      }
     }
   }
   return files;
+}
+
+function OperationNote({ file }: { file: DiffFile }) {
+  switch (file.operation.kind) {
+    case "added":
+      return <span className="text-sm text-muted">Added</span>;
+    case "deleted":
+      return <span className="text-sm text-muted">Deleted</span>;
+    case "renamed":
+      return (
+        <span
+          className="text-sm text-muted"
+          title={file.similarity === undefined ? undefined : `${file.similarity}% similar`}
+        >
+          Renamed from <code>{file.operation.from}</code>
+        </span>
+      );
+    case "modified":
+      return null;
+  }
 }
 
 export function DiffView({ runId, status }: { runId: string; status: RunStatus }) {
@@ -140,9 +174,11 @@ export function DiffView({ runId, status }: { runId: string; status: RunStatus }
       {files.map((file) => (
         <section className="panel diff-file" key={file.offset} aria-label={file.path}>
           <h3>
-            <code>{file.path}</code>
+            <code>{file.path}</code> <OperationNote file={file} />
           </h3>
-          {file.hunks.length === 0 && <p className="diff-note">No text changes.</p>}
+          {file.hunks.length === 0 && file.operation.kind === "modified" && (
+            <p className="diff-note">No text changes.</p>
+          )}
           {file.hunks.length > 0 && (
             <section className="diff-scroll" aria-label={`Changes to ${file.path}`}>
               <div className="diff-content">

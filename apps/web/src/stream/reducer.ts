@@ -108,9 +108,11 @@ export function reducer(state: StreamState, action: Action): StreamState {
           (item) => item.kind === "tool" && item.toolUseId === toolUseId,
         );
         const tool = (updatedItems ?? items)[index];
+        updatedItems ??= [...items];
         if (tool?.kind === "tool") {
-          updatedItems ??= [...items];
           updatedItems[index] = { ...tool, result };
+        } else {
+          updatedItems.push({ kind: "tool", toolUseId, name: "unknown tool", input: null, result });
         }
         break;
       }

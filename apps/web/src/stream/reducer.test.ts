@@ -57,7 +57,7 @@ describe("transcript reducer", () => {
     expect(draft.drafts).toEqual({ m1: "Hello" });
   });
 
-  it("attaches a result to its call and ignores unmatched results", () => {
+  it("attaches a result to its call and displays unmatched results", () => {
     const result = { output: "hello", isError: false, truncated: true };
     const call = { toolUseId: "t1", name: "bash", input: { command: "echo hello" } };
     const pending = reducer(initialState, {
@@ -84,8 +84,15 @@ describe("transcript reducer", () => {
         },
       ],
     });
-    expect(resolved.items).toHaveLength(2);
+    expect(resolved.items).toHaveLength(3);
     expect(resolved.items[0]).toEqual({ kind: "tool", ...call, result });
+    expect(resolved.items[2]).toEqual({
+      kind: "tool",
+      toolUseId: "unknown",
+      name: "unknown tool",
+      input: null,
+      result,
+    });
     expect(pending.items[0]).toEqual({ kind: "tool", ...call });
   });
 

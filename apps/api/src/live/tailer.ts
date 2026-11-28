@@ -14,7 +14,7 @@ export interface TailSubscription {
 
 type Sub = {
   after: number;
-  buffer: Set<BufferedEvent>;
+  buffer: Map<number, BufferedEvent>;
   bufferedBytes: number;
   deliver: ((ev: RunEvent) => void) | null;
   backlog?: Promise<RunEvent[]>;
@@ -46,7 +46,7 @@ export class RunTailer {
     const viewers = this.subs.get(runId) ?? new Set<Sub>();
     const sub: Sub = {
       after,
-      buffer: new Set(),
+      buffer: new Map(),
       bufferedBytes: 0,
       deliver: null,
       overflow() {
@@ -81,25 +81,24 @@ export class RunTailer {
         const events = await backlog();
         if (!viewers.has(sub)) return;
         sub.backlog = undefined;
-        for (const event of events) {
-          if (!viewers.has(sub)) return;
-          onEvent(event);
-          const drained = waitForDrain?.();
-          if (drained) await drained;
-        }
-        while (sub.buffer.size > 0) {
+        let deliveredThrough = after;
+        const merged = new Map(events.map((event) => [event.seq, event]));
+        do {
           const pending = sub.buffer;
-          sub.buffer = new Set();
-          for (const entry of pending) {
+          sub.buffer = new Map();
+          for (const [seq, { event }] of pending) merged.set(seq, event);
+          for (const event of [...merged.values()].sort((a, b) => a.seq - b.seq)) {
             if (!viewers.has(sub)) return;
             // Unsent entries in this batch count against the same budget as incoming entries.
-            pending.delete(entry);
-            sub.bufferedBytes -= entry.bytes;
-            onEvent(entry.event);
+            sub.bufferedBytes -= pending.get(event.seq)?.bytes ?? 0;
+            if (event.seq <= deliveredThrough) continue;
+            deliveredThrough = event.seq;
+            onEvent(event);
             const drained = waitForDrain?.();
             if (drained) await drained;
           }
-        }
+          merged.clear();
+        } while (sub.buffer.size > 0);
         // New arrivals still buffer during a drain. The empty check and live switch happen together.
         if (viewers.has(sub)) sub.deliver = onEvent;
       },
@@ -178,10 +177,12 @@ export class RunTailer {
             for (const sub of viewers) {
               if (ev.seq <= sub.after) continue;
               if (sub.deliver) sub.deliver(ev);
-              else if (sub.bufferedBytes + entry.bytes > MAX_BUFFERED_BYTES) sub.overflow();
-              else {
-                sub.buffer.add(entry);
-                sub.bufferedBytes += entry.bytes;
+              else if (!sub.buffer.has(ev.seq)) {
+                if (sub.bufferedBytes + entry.bytes > MAX_BUFFERED_BYTES) sub.overflow();
+                else {
+                  sub.buffer.set(ev.seq, entry);
+                  sub.bufferedBytes += entry.bytes;
+                }
               }
             }
           }

@@ -87,7 +87,9 @@ export const RepoList = z.object({
 });
 export type RepoList = z.infer<typeof RepoList>;
 
-export const DevLoginBody = z.object({ name: z.string().trim().min(1).max(64) });
+export const DevLoginBody = z.object({
+  name: z.string().trim().regex(/^[A-Za-z0-9 ._-]{1,64}$/, "use letters, digits, spaces, dot, dash or underscore"),
+});
 export type DevLoginBody = z.infer<typeof DevLoginBody>;
 
 /** A page of persisted transcript events, oldest first. `nextAfter` is null on the last page. */

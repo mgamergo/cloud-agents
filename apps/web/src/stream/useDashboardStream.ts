@@ -88,7 +88,7 @@ export function useDashboardStream(ready: boolean) {
       const status = eventData(event, StatusChange);
       if (status) void updateDashboardStatus(queryClient, status);
     });
-    source.addEventListener("error", () => checkStreamSession(queryClient));
+    source.addEventListener("error", () => void checkStreamSession(queryClient));
 
     return () => source.close();
   }, [queryClient, ready]);

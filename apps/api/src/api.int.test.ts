@@ -96,10 +96,10 @@ function expectError(
 }
 
 it("dev login sets a session and /v1/me returns the user", async () => {
-  const cookie = await login("Sample User!");
+  const cookie = await login("Sample User");
   const response = await app.inject({ url: "/v1/me", headers: { cookie } });
   expect(response.statusCode).toBe(200);
-  expect(Me.parse(response.json())).toEqual({ id: "dev:sample-user-", name: "Sample User!" });
+  expect(Me.parse(response.json())).toEqual({ id: "dev:sample%20user", name: "Sample User" });
   expectError(await app.inject({ url: "/v1/me" }), 401, "unauthorized");
 
   const [header, payload, signature] = cookie.split(".");
@@ -110,6 +110,29 @@ it("dev login sets a session and /v1/me returns the user", async () => {
   const logout = await app.inject({ method: "POST", url: "/v1/auth/logout", headers: { cookie } });
   expect(logout.statusCode).toBe(204);
   expect(logout.headers["set-cookie"]).toMatch(/^ca_session=;/);
+});
+
+it("folds case in dev identities while preserving spaces and hyphens", async () => {
+  async function devLogin(name: string) {
+    const response = await app.inject({ method: "POST", url: "/v1/auth/dev-login", payload: { name } });
+    expect(response.statusCode).toBe(200);
+    return Me.parse(response.json()).id;
+  }
+
+  const spaced = await devLogin("Ada Lovelace");
+  expect(await devLogin("ada lovelace")).toBe(spaced);
+  const hyphenated = await devLogin("Ada-Lovelace");
+  const doubleSpaced = await devLogin("Ada  Lovelace");
+  expect(new Set([spaced, hyphenated, doubleSpaced]).size).toBe(3);
+
+  const invalid = await app.inject({
+    method: "POST",
+    url: "/v1/auth/dev-login",
+    payload: { name: "José" },
+  });
+  expect(expectError(invalid, 400, "invalid_request")).toContain(
+    "use letters, digits, spaces, dot, dash or underscore",
+  );
 });
 
 it("creating a task is idempotent per key", async () => {

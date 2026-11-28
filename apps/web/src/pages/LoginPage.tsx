@@ -13,6 +13,7 @@ export function LoginPage() {
   const login = useMutation({
     mutationFn: devLogin,
     onSuccess: (me) => {
+      queryClient.clear();
       queryClient.setQueryData(meQuery.queryKey, me);
       void navigate("/", { replace: true });
     },

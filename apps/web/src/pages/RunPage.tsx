@@ -60,7 +60,7 @@ function RunDetail({ runId }: { runId: string }) {
 
   useEffect(() => {
     if (!stream.status && !stream.ended) return;
-    void queryClient.invalidateQueries({ queryKey: ["run", runId] }, { cancelRefetch: false });
+    void queryClient.invalidateQueries({ queryKey: ["run", runId] });
     if (stream.ended && taskId) {
       void queryClient.invalidateQueries({ queryKey: ["task", taskId] });
       void queryClient.invalidateQueries({ queryKey: ["tasks"] });
@@ -109,7 +109,10 @@ function RunDetail({ runId }: { runId: string }) {
             )}
             <div className="run-header">
               <div className="run-metrics">
-                <StatusPill status={status} />
+                <span role="status">
+                  <StatusPill status={status} />
+                </span>
+                {stream.reconnecting && <span className="text-sm text-muted">Reconnecting…</span>}
                 <Elapsed run={run} status={status} />
                 {usage && (
                   <span title={`${formatTokens(usage.cacheReadTokens)} cache read tokens`}>
@@ -163,17 +166,21 @@ function RunDetail({ runId }: { runId: string }) {
               ]}
               value={activeTab}
               onChange={setTab}
+              keepMounted="transcript"
             >
-              {activeTab === "transcript" ? (
-                <Transcript
-                  items={stream.items}
-                  drafts={stream.drafts}
-                  status={status}
-                  ended={stream.ended}
-                />
-              ) : (
-                <DiffView runId={runId} status={status} />
-              )}
+              {(panel) =>
+                panel === "transcript" ? (
+                  <Transcript
+                    key={runId}
+                    items={stream.items}
+                    drafts={stream.drafts}
+                    status={status}
+                    ended={stream.ended}
+                  />
+                ) : (
+                  <DiffView runId={runId} status={status} />
+                )
+              }
             </Tabs>
           </section>
         </>

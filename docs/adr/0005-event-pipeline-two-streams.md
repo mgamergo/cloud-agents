@@ -21,7 +21,9 @@ The sandbox is untrusted and holds no database or Redis credentials.
    the gateway acks it. It resends unacked events after every reconnect.
 3. **For persistable events, the gateway writes the persist stream first, then the live stream, then acks.**
    - `persist:{hash(run) % 8}` shards persistable events from all runs. A consumer group drains each shard.
-   - `run:{id}:events` holds every event of one run for live viewers (`XREAD`), capped by `MAXLEN ~ 5000`.
+   - `run:{id}:live` holds every event of one run for live viewers (`XREAD`), capped by `MAXLEN ~ 5000`.
+     Its entry IDs are `<seq>-0`, unique and ascending by construction. See
+     [`packages/server-kit/src/streams.ts`](../../packages/server-kit/src/streams.ts).
 
    The gateway uses the live stream to report which events it has stored when the adapter reconnects.
    Writing the persist stream first keeps a failed persist write out of that report. If the live write
