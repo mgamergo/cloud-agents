@@ -1,0 +1,75 @@
+import { z } from "zod";
+import { ErrorCode, RunStatus } from "./status.ts";
+
+/** `owner/name`, as GitHub writes it. */
+export const RepoFullName = z.string().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/, "expected owner/name");
+
+/** A git ref name we are willing to pass to git. Stricter than git itself, on purpose. */
+export const BranchName = z
+  .string()
+  .min(1)
+  .max(200)
+  .regex(/^(?!-)(?!.*\.\.)[A-Za-z0-9._/-]+$/, "invalid branch name");
+
+export const CreateTaskBody = z.object({
+  repo: RepoFullName,
+  baseBranch: BranchName.default("main"),
+  prompt: z.string().trim().min(1).max(20_000),
+});
+export type CreateTaskBody = z.infer<typeof CreateTaskBody>;
+
+export const RunView = z.object({
+  id: z.uuid(),
+  taskId: z.uuid(),
+  attempt: z.number().int(),
+  status: RunStatus,
+  errorCode: ErrorCode.nullable(),
+  errorMessage: z.string().nullable(),
+  baseSha: z.string().nullable(),
+  resultBranch: z.string().nullable(),
+  prUrl: z.string().nullable(),
+  inputTokens: z.number(),
+  outputTokens: z.number(),
+  cacheReadTokens: z.number(),
+  cacheWriteTokens: z.number(),
+  costUsd: z.number(),
+  lastEventSeq: z.number(),
+  createdAt: z.string(),
+  startedAt: z.string().nullable(),
+  finishedAt: z.string().nullable(),
+});
+export type RunView = z.infer<typeof RunView>;
+
+export const TaskView = z.object({
+  id: z.uuid(),
+  repo: z.string(),
+  baseBranch: z.string(),
+  prompt: z.string(),
+  createdAt: z.string(),
+  latestRun: RunView,
+});
+export type TaskView = z.infer<typeof TaskView>;
+
+export const TaskDetailView = TaskView.omit({ latestRun: true }).extend({ runs: z.array(RunView) });
+export type TaskDetailView = z.infer<typeof TaskDetailView>;
+
+export const TaskList = z.object({ items: z.array(TaskView), nextCursor: z.string().nullable() });
+export type TaskList = z.infer<typeof TaskList>;
+
+export const CreateTaskResult = z.object({ taskId: z.uuid(), runId: z.uuid(), replay: z.boolean() });
+export type CreateTaskResult = z.infer<typeof CreateTaskResult>;
+
+/** Body of an SSE `status` event, on both the per-run and the dashboard streams. */
+export const StatusChange = z.object({ runId: z.uuid(), taskId: z.uuid(), status: RunStatus });
+export type StatusChange = z.infer<typeof StatusChange>;
+
+export const ApiError = z.object({ error: z.string(), message: z.string() });
+export type ApiError = z.infer<typeof ApiError>;
+
+export const Me = z.object({ id: z.string(), name: z.string() });
+export type Me = z.infer<typeof Me>;
+
+export const RepoList = z.object({
+  items: z.array(z.object({ fullName: z.string(), defaultBranch: z.string() })),
+});
+export type RepoList = z.infer<typeof RepoList>;
