@@ -141,8 +141,10 @@ export class Orchestrator {
     const expiresAt = new Date((run.deadlineAt?.getTime() ?? Date.now() + 3600_000) + 5 * 60_000);
     const token = await signRunToken(config.runTokenSecret, run.id, expiresAt);
     // The fence covers this replica's health; the lease check covers this run (its claim reply may have
-    // arrived after the lease expired). Skipped runs are reconciled or reaped, never created blindly.
-    if (!this.fence.canAct() || !(await stillLeased(pool, run.id, workerId))) {
+    // arrived after the lease expired). The fence is checked again AFTER the query: config guarantees the
+    // fence (stamped at heartbeat send) closes before any lease it renewed can expire, so an open fence at
+    // create time means the lease still has time left, however slow the lease-check reply was.
+    if (!this.fence.canAct() || !(await stillLeased(pool, run.id, workerId)) || !this.fence.canAct()) {
       await this.reconcile(run.id);
       return;
     }
