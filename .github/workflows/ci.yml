@@ -40,3 +40,32 @@ jobs:
           node-version: 24
       - run: bun install --frozen-lockfile
       - run: bun run test:integration
+
+  sandbox-image:
+    # Builds the sandbox image and runs the adapter inside it, in local mode, against the mock model and
+    # the fixture repository: the agent must fix the seeded bug and the fixture's tests must pass.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - run: bun install --frozen-lockfile
+      - run: docker build -f sandbox/image/Dockerfile -t cloud-agents/sandbox:ci .
+      - name: Run the adapter in the image against the mock model
+        run: |
+          scripts/make-fixture-repo.sh sample-repo /tmp/fixture/sample-repo.git
+          # git refuses to read a repository owned by another user, so hand the fixture to the sandbox's uid.
+          sudo chown -R 1000:1000 /tmp/fixture
+          PORT=8787 node packages/mock-model/src/server.ts &
+          sleep 1
+          docker run --rm --network host -v /tmp/fixture:/fixture:ro -e LLM_BASE_URL=http://127.0.0.1:8787 \
+            --tmpfs /tmp/out:uid=1000 cloud-agents/sandbox:ci \
+            --local --repo file:///fixture/sample-repo.git --prompt "Fix the failing test" --out /tmp/out > events.jsonl
+          grep -q '"changedFiles":\["src/math.js"\]' events.jsonl
+          # The last test run inside the sandbox must pass.
+          grep '"tool.result"' events.jsonl | tail -1 | grep -q 'fail 0'

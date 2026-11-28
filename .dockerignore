@@ -1,0 +1,10 @@
+**/node_modules
+**/dist
+.git
+study
+docs
+AGENTS.md
+CLAUDE.md
+.env
+.env.*
+infra/secrets

@@ -68,6 +68,8 @@ export const ERROR_CODES = [
   "provision_timeout",
   "sandbox_lost",
   "lost_worker",
+  "model_unavailable",
+  "artifact_upload_failed",
   // The task itself, or a limit: a retry would cost the same and end the same way.
   "refused",
   "max_turns",
@@ -90,6 +92,8 @@ const RETRYABLE: ReadonlySet<ErrorCode> = new Set<ErrorCode>([
   "provision_timeout",
   "sandbox_lost",
   "lost_worker",
+  "model_unavailable",
+  "artifact_upload_failed",
 ]);
 
 export function isRetryable(code: ErrorCode): boolean {
