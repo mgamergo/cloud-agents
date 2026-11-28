@@ -4,6 +4,7 @@
     "apps/*/src/**/*.ts",
     "packages/*/src/**/*.ts",
     "sandbox/*/src/**/*.ts",
+    "tests/*/src/**/*.ts",
     "scripts/**/*.ts",
     "vitest.config.ts"
   ],

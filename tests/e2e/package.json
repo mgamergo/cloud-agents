@@ -1,0 +1,20 @@
+{
+  "name": "@ca/e2e",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@anthropic-ai/sdk": "1.14.0",
+    "@ca/adapter": "workspace:*",
+    "@ca/contracts": "workspace:*",
+    "@ca/db": "workspace:*",
+    "@ca/gateway": "workspace:*",
+    "@ca/mock-model": "workspace:*",
+    "@ca/persistor": "workspace:*",
+    "@ca/server-kit": "workspace:*"
+  },
+  "devDependencies": {
+    "@testcontainers/postgresql": "12.2.2",
+    "@testcontainers/redis": "12.2.2"
+  }
+}

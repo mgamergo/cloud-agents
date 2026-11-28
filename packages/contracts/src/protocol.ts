@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { RunEvent } from "./events.ts";
-import { ErrorCode } from "./status.ts";
+import { ErrorCode, RunStatus } from "./status.ts";
 
 /** What the sandbox needs to do its job. Sent by the gateway in `welcome`, read from Postgres. */
 export const RunSpec = z.object({
@@ -66,7 +66,11 @@ export const WelcomeMsg = z.object({
 export const AckMsg = z.object({ type: z.literal("ack"), upTo: z.number().int().nonnegative() });
 export const ControlMsg = z.object({ type: z.literal("control"), action: z.literal("cancel") });
 export const DoneAckMsg = z.object({ type: z.literal("done.ack") });
-export const RejectMsg = z.object({ type: z.literal("reject"), reason: z.string() });
+export const RejectMsg = z.object({
+  type: z.literal("reject"),
+  reason: z.string(),
+  status: RunStatus.optional(),
+});
 
 export type WelcomeMsg = z.infer<typeof WelcomeMsg>;
 

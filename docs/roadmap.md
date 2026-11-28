@@ -7,9 +7,9 @@ Legend: ✅ implemented · 🚧 in progress · ⏳ planned · 💡 future idea (
 
 | Phase | Scope | Done when | Status |
 |---|---|---|---|
-| 0. Foundation | Monorepo, tooling, CI, Compose data stores, schema + migrations, contracts, CAS helper | `bun run check` passes; migration + CAS integration tests pass in CI | 🚧 |
-| 1. Sandbox + agent loop | Adapter, agent loop with bash + editor tools, path confinement, truncation, sandbox image, mock model | The adapter fixes a seeded bug in a fixture repo against the mock model and prints a diff | ⏳ |
-| 2. Event pipeline | Gateway (WebSocket ingest, acks, artifact upload), Redis two-stream write, persistor | Events reach `run_events`; killing the persistor mid-run loses and duplicates nothing | ⏳ |
+| 0. Foundation | Monorepo, tooling, CI, Compose data stores, schema + migrations, contracts, CAS helper | `bun run check` passes; migration + CAS integration tests pass in CI | ✅ |
+| 1. Sandbox + agent loop | Adapter, agent loop with bash + editor tools, path confinement, truncation, sandbox image, mock model | The adapter fixes a seeded bug in a fixture repo against the mock model and prints a diff | ✅ |
+| 2. Event pipeline | Gateway (WebSocket ingest, acks, artifact upload), Redis two-stream write, persistor | Events reach `run_events`; killing the persistor mid-run loses and duplicates nothing | ✅ |
 | 3. Orchestrator | Claim loop, leases + heartbeat + fencing, Docker provider, provisioning, watchdog | A queued run executes end to end; 5 workers × 100 runs never double-claim | ⏳ |
 | 4. API + live UI | REST, idempotent create, SSE stitching, dashboard stream, React control plane | Create from the browser and watch live; reconnects show no gap or duplicate | ⏳ |
 | 5. Credential proxy | `/llm` with key injection + metering + budget, `/git` read-only for one repo, internal network | Inside a sandbox, `env` shows no real secret and the internet is unreachable | ⏳ |
