@@ -101,6 +101,24 @@
         "esbuild": "0.28.2",
       },
     },
+    "tests/e2e": {
+      "name": "@ca/e2e",
+      "version": "0.0.0",
+      "dependencies": {
+        "@anthropic-ai/sdk": "1.14.0",
+        "@ca/adapter": "workspace:*",
+        "@ca/contracts": "workspace:*",
+        "@ca/db": "workspace:*",
+        "@ca/gateway": "workspace:*",
+        "@ca/mock-model": "workspace:*",
+        "@ca/persistor": "workspace:*",
+        "@ca/server-kit": "workspace:*",
+      },
+      "devDependencies": {
+        "@testcontainers/postgresql": "12.2.2",
+        "@testcontainers/redis": "12.2.2",
+      },
+    },
   },
   "packages": {
     "@anthropic-ai/sdk": ["@anthropic-ai/sdk@1.14.0", "", { "dependencies": { "@opentelemetry/api": "^1.4.1", "json-schema-to-ts": "^3.1.1", "standardwebhooks": "^1.0.0" }, "peerDependencies": { "zod": "^3.25.0 || ^4.0.0" }, "optionalPeers": ["zod"], "bin": { "anthropic-ai-sdk": "bin/cli" } }, "sha512-nADYXUd5fn9Zgw2nHi1iKyt/kb1UUt1cN3RbdxEI6XjTDTxbx4LLG4GnMrxWyS9GgXQllFOyAKSiFM3joDNK9A=="],
@@ -174,6 +192,8 @@
     "@ca/contracts": ["@ca/contracts@workspace:packages/contracts"],
 
     "@ca/db": ["@ca/db@workspace:packages/db"],
+
+    "@ca/e2e": ["@ca/e2e@workspace:tests/e2e"],
 
     "@ca/gateway": ["@ca/gateway@workspace:apps/gateway"],
 

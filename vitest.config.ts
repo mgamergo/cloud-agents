@@ -8,14 +8,14 @@ export default defineConfig({
       {
         test: {
           name: "unit",
-          include: ["{apps,packages,sandbox}/*/src/**/*.test.ts"],
+          include: ["{apps,packages,sandbox,tests}/*/src/**/*.test.ts"],
           exclude: ["**/*.int.test.ts", "**/node_modules/**", "apps/web/**"],
         },
       },
       {
         test: {
           name: "integration",
-          include: ["{apps,packages,sandbox}/*/src/**/*.int.test.ts"],
+          include: ["{apps,packages,sandbox,tests}/*/src/**/*.int.test.ts"],
           testTimeout: 60_000,
           hookTimeout: 120_000,
           // Containers are shared per file; files run in parallel workers.

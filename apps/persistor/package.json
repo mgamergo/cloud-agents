@@ -15,5 +15,8 @@
   "devDependencies": {
     "@testcontainers/postgresql": "12.2.2",
     "@testcontainers/redis": "12.2.2"
+  },
+  "exports": {
+    ".": "./src/persistor.ts"
   }
 }
