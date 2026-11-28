@@ -67,13 +67,18 @@ export async function appendEvent(redis: Redis, ev: RunEvent): Promise<void> {
   if (!results || failed) throw failed?.[0] ?? new Error("redis transaction aborted");
 }
 
-/** The highest seq already in a run's live stream, or 0. */
-export async function lastStreamSeq(redis: Redis, runId: string): Promise<number> {
-  const entries = await redis.xrevrange(keys.runEvents(runId), "+", "-", "COUNT", 1);
-  const fields = entries[0]?.[1];
-  if (!fields) return 0;
-  const i = fields.indexOf("seq");
-  return i >= 0 ? Number(fields[i + 1]) : 0;
+/**
+ * The highest seq among a run's most recent live-stream entries, or 0. Not simply the last entry: a resent
+ * or late event can be appended after a higher one, so the newest entry is not always the highest seq.
+ */
+export async function lastStreamSeq(redis: Redis, runId: string, window = 200): Promise<number> {
+  const entries = await redis.xrevrange(keys.runEvents(runId), "+", "-", "COUNT", window);
+  let max = 0;
+  for (const [, fields] of entries) {
+    const i = fields.indexOf("seq");
+    if (i >= 0) max = Math.max(max, Number(fields[i + 1]));
+  }
+  return max;
 }
 
 /** Parses the `data` field of a stream entry. Returns null for a malformed entry. */
