@@ -56,6 +56,17 @@ export async function executeRun(opts: RunOptions): Promise<RunOutcome> {
     return { kind: "failed", code };
   };
 
+  const cancelled = async (): Promise<RunOutcome> => {
+    // Cancel discards the work; report it so the transcript ends cleanly.
+    emitter.emit({
+      type: "error",
+      ephemeral: false,
+      payload: { code: "cancelled", message: "cancelled", retryable: false },
+    });
+    await emitter.drain(5_000);
+    return { kind: "cancelled" };
+  };
+
   emitter.emit({
     type: "log",
     ephemeral: false,
@@ -67,9 +78,12 @@ export async function executeRun(opts: RunOptions): Promise<RunOutcome> {
       url: opts.gitUrl(spec.repo),
       branch: spec.baseBranch,
       dir: opts.workspace,
+      signal,
       ...(opts.gitToken ? { token: opts.gitToken } : {}),
     }));
   } catch (err) {
+    if (deadline.aborted) return fail("deadline_exceeded", "the run passed its deadline");
+    if (link.cancelled.aborted) return cancelled();
     return fail("clone_failed", (err as Error).message);
   }
   emitter.emit({
@@ -91,21 +105,13 @@ export async function executeRun(opts: RunOptions): Promise<RunOutcome> {
         commandTimeoutMs: opts.commandTimeoutMs,
       },
       emit: emitter.emit,
-      backpressure: () => emitter.backpressure(),
+      backpressure: (s) => emitter.backpressure(s),
       signal,
     }));
   } catch (err) {
     if (err instanceof CancelledError) {
       if (deadline.aborted) return fail("deadline_exceeded", "the run passed its deadline");
-      // Cancel discards the work; the orchestrator destroys the sandbox regardless. This is a courtesy
-      // that makes the transcript end cleanly.
-      emitter.emit({
-        type: "error",
-        ephemeral: false,
-        payload: { code: "cancelled", message: "cancelled", retryable: false },
-      });
-      await emitter.drain(5_000);
-      return { kind: "cancelled" };
+      return cancelled();
     }
     if (err instanceof AgentError) return fail(err.code, err.message);
     return fail("agent_error", (err as Error).message);
@@ -115,8 +121,10 @@ export async function executeRun(opts: RunOptions): Promise<RunOutcome> {
 
   let diff: Awaited<ReturnType<typeof computeDiff>>;
   try {
-    diff = await computeDiff(opts.workspace, baseSha);
+    diff = await computeDiff(opts.workspace, baseSha, signal);
   } catch (err) {
+    if (deadline.aborted) return fail("deadline_exceeded", "the run passed its deadline");
+    if (link.cancelled.aborted) return cancelled();
     return fail(
       err instanceof WorkspaceError && /larger/.test(err.message) ? "diff_too_large" : "agent_error",
       (err as Error).message,
@@ -128,8 +136,14 @@ export async function executeRun(opts: RunOptions): Promise<RunOutcome> {
   // Every event must be stored before the transcript is cut, so the transcript is complete.
   if (!(await emitter.drain(60_000)))
     opts.log?.("some events were not acknowledged; the transcript upload still has them");
-  const diffKey = diff ? await link.upload("diff", diff.patch) : null;
-  const transcriptKey = await link.upload("transcript", `${transcript.join("\n")}\n`);
+  let diffKey: string | null;
+  let transcriptKey: string;
+  try {
+    diffKey = diff ? await link.upload("diff", diff.patch) : null;
+    transcriptKey = await link.upload("transcript", `${transcript.join("\n")}\n`);
+  } catch (err) {
+    return fail("artifact_upload_failed", err instanceof Error ? err.message : String(err));
+  }
   await link.finish({
     type: "done",
     summary,

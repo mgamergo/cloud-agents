@@ -23,7 +23,7 @@ export type EmitterOptions = {
 export class Emitter {
   private seq = 0;
   private readonly unacked = new Map<number, RunEvent>(); // insertion order = seq order
-  private waiters: (() => void)[] = [];
+  private readonly waiters = new Set<() => void>();
   private readonly opts: EmitterOptions;
 
   constructor(opts: EmitterOptions) {
@@ -73,8 +73,8 @@ export class Emitter {
   }
 
   /** Waits while too many events are in flight. Called before each model request. */
-  async backpressure(): Promise<void> {
-    while (this.unacked.size > MAX_UNACKED) await this.nextAck();
+  async backpressure(signal?: AbortSignal): Promise<void> {
+    while (this.unacked.size > MAX_UNACKED && !signal?.aborted) await this.nextAck(signal);
   }
 
   /** Waits until every persistable event is acked, or the timeout passes. Returns whether it drained. */
@@ -88,13 +88,19 @@ export class Emitter {
     return true;
   }
 
-  private nextAck(): Promise<void> {
-    return new Promise((resolve) => this.waiters.push(resolve));
+  private nextAck(signal?: AbortSignal): Promise<void> {
+    return new Promise((resolve) => {
+      const done = () => {
+        this.waiters.delete(done);
+        signal?.removeEventListener("abort", done);
+        resolve();
+      };
+      this.waiters.add(done);
+      signal?.addEventListener("abort", done, { once: true });
+    });
   }
 
   private wake() {
-    const ws = this.waiters;
-    this.waiters = [];
-    for (const w of ws) w();
+    for (const w of this.waiters) w();
   }
 }

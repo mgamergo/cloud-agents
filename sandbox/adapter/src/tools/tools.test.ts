@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { BashSession } from "./bash.ts";
 import { runEditor } from "./editor.ts";
 import { runTool, type ToolContext } from "./index.ts";
@@ -33,6 +33,16 @@ describe("confine", () => {
       ctx.skip(); // creating symlinks needs extra privileges on Windows
     }
     await expect(confine(root, "link/secret.txt")).rejects.toThrow(/symlink/);
+  });
+
+  it("rejects a dangling symlink to a path outside the workspace", async (ctx) => {
+    const outside = await mkdtemp(path.join(tmpdir(), "ca-outside-"));
+    try {
+      await symlink(path.join(outside, "missing.txt"), path.join(root, "dangling.txt"));
+    } catch {
+      ctx.skip();
+    }
+    await expect(confine(root, "dangling.txt")).rejects.toThrow(/symlink/);
   });
 });
 
@@ -118,6 +128,22 @@ describe("runTool", () => {
     });
     expect(invalid.isError).toBe(true);
   });
+
+  it("returns truncated output when the full output cannot be saved", async () => {
+    const outputDir = path.join(root, "not-a-directory");
+    await writeFile(outputDir, "");
+    await writeFile(path.join(root, "large.txt"), "x".repeat(40_000));
+    const r = await runTool(
+      { root, bash: new BashSession(root, {}), outputDir, commandTimeoutMs: 1000 },
+      {
+        id: "t1",
+        name: "str_replace_based_edit_tool",
+        input: { command: "view", path: "large.txt" },
+      },
+    );
+    expect(r).toMatchObject({ isError: false, truncated: true });
+    expect(r.forModel).toContain("could not be saved");
+  });
 });
 
 // The bash session relies on POSIX process groups; the sandbox is always Linux.
@@ -143,6 +169,40 @@ describe.skipIf(process.platform === "win32")("bash session", () => {
     expect(r.timedOut).toBe(true);
     expect((await bash.run("echo alive", 5000)).output.trim()).toBe("alive");
     bash.kill();
+  });
+
+  it("kills a cancelled command and starts a fresh shell", async () => {
+    const bash = new BashSession(root, { PATH: process.env.PATH });
+    const ac = new AbortController();
+    const pending = bash.run("sleep 30", 60_000, ac.signal);
+    setTimeout(() => ac.abort(), 100);
+    const result = await pending;
+    const next = await bash.run("echo alive", 5000);
+    bash.kill();
+    expect(result.cancelled).toBe(true);
+    expect(next.output.trim()).toBe("alive");
+  }, 2000);
+
+  it("decodes UTF-8 output", async () => {
+    const bash = new BashSession(root, { PATH: process.env.PATH });
+    const r = await bash.run("printf 'h\\xc3\\xa9llo'", 5000);
+    bash.kill();
+    expect(r.output).toBe("héllo");
+  });
+
+  it("detects completion after reaching the capture limit", async () => {
+    const bash = new BashSession(root, { PATH: process.env.PATH });
+    const r = await bash.run("head -c 5000000 /dev/zero | tr '\\0' 'a'; echo; echo done-marker", 10_000);
+    bash.kill();
+    expect(r).toMatchObject({ timedOut: false, exitCode: 0 });
+    expect(r.output).toMatch(/\[\d+ bytes of output dropped\]$/);
+  }, 12_000);
+
+  it("kills background children when the shell exits", async () => {
+    const bash = new BashSession(root, { PATH: process.env.PATH });
+    await bash.run("sleep 300 & echo $! > bgpid; exit", 5000);
+    const pid = Number(await readFile(path.join(root, "bgpid"), "utf8"));
+    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { interval: 100, timeout: 2000 });
   });
 
   it("cannot be tricked by output that imitates the sentinel", async () => {

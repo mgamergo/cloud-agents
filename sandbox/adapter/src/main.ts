@@ -37,7 +37,10 @@ if (!values.repo || !values.prompt) {
 const runId = crypto.randomUUID();
 const workspace = await mkdtemp(path.join(tmpdir(), "ca-ws-"));
 const outDir = values.out ?? (await mkdtemp(path.join(tmpdir(), "ca-out-")));
-const repo = values.repo;
+const repo =
+  /^[a-z][a-z0-9+.-]*:\/\//i.test(values.repo) || /^[^/\\]+@[^:]+:/.test(values.repo)
+    ? values.repo
+    : path.resolve(values.repo);
 const link = new LocalLink(
   {
     runId,
@@ -69,4 +72,4 @@ const outcome = await executeRun({
   log: (m) => console.error(m),
 });
 console.error(`outcome: ${JSON.stringify(outcome)}; workspace ${workspace}; artifacts ${outDir}`);
-process.exit(outcome.kind === "done" ? 0 : 1);
+process.exitCode = outcome.kind === "done" ? 0 : 1;

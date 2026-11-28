@@ -1,4 +1,4 @@
-import { realpath } from "node:fs/promises";
+import { lstat, readlink, realpath } from "node:fs/promises";
 import path from "node:path";
 
 export class ToolError extends Error {}
@@ -24,6 +24,7 @@ export async function confine(root: string, p: string): Promise<string> {
 
   let probe = abs;
   let suffix = "";
+  let hops = 0;
   for (;;) {
     try {
       const real = await realpath(probe);
@@ -33,6 +34,16 @@ export async function confine(root: string, p: string): Promise<string> {
       return abs;
     } catch (err) {
       if (err instanceof ToolError) throw err;
+      const stat = await lstat(probe).catch(() => undefined);
+      if (stat?.isSymbolicLink()) {
+        if (++hops > 40) throw new ToolError("too many symlinks");
+        const parent = await realpath(path.dirname(probe));
+        const target = path.resolve(parent, await readlink(probe));
+        if (!inside(realRoot, parent) || !inside(realRoot, path.join(target, suffix)))
+          throw new ToolError(`path escapes the workspace through a symlink: ${p}`);
+        probe = target;
+        continue;
+      }
       const parent = path.dirname(probe);
       if (parent === probe) throw new ToolError(`cannot resolve path: ${p}`);
       suffix = suffix ? path.join(path.basename(probe), suffix) : path.basename(probe);

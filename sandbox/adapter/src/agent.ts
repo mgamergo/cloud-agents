@@ -42,7 +42,7 @@ export type AgentDeps = {
   tools: ToolContext;
   emit: (e: RunEventDraft) => void;
   /** Resolves when the event pipeline has room. A slow pipeline slows the agent instead of eating memory. */
-  backpressure: () => Promise<void>;
+  backpressure: (signal: AbortSignal) => Promise<void>;
   signal: AbortSignal;
 };
 
@@ -71,12 +71,14 @@ export type AgentResult = { summary: string; turns: number };
 
 export async function runAgent(spec: RunSpec, deps: AgentDeps): Promise<AgentResult> {
   const { emit, signal } = deps;
+  const tools = { ...deps.tools, signal };
   const system = systemPrompt(spec);
   const messages: BetaMessageParam[] = [{ role: "user", content: spec.prompt }];
 
   for (let turn = 1; turn <= spec.maxTurns; turn++) {
     if (signal.aborted) throw new CancelledError("cancelled");
-    await deps.backpressure();
+    await deps.backpressure(signal);
+    if (signal.aborted) throw new CancelledError("cancelled");
 
     const messageId = `t${turn}`;
     const msg = await callModel(deps, messageId, {
@@ -140,7 +142,8 @@ export async function runAgent(spec: RunSpec, deps: AgentDeps): Promise<AgentRes
         ephemeral: false,
         payload: { toolUseId: call.id, name: call.name, input: previewInput(call.input) },
       });
-      const r = await runTool(deps.tools, { id: call.id, name: call.name, input: call.input });
+      const r = await runTool(tools, { id: call.id, name: call.name, input: call.input });
+      if (signal.aborted) throw new CancelledError("cancelled");
       emit({
         type: "tool.result",
         ephemeral: false,

@@ -5,20 +5,39 @@ const exec = promisify(execFile);
 
 export const MAX_DIFF_BYTES = 5 * 1024 * 1024;
 
-export class WorkspaceError extends Error {}
+export class WorkspaceError extends Error {
+  readonly cancelled: boolean;
 
-async function git(cwd: string, args: string[], extra: { header?: string } = {}): Promise<string> {
+  constructor(message: string, cancelled = false) {
+    super(message);
+    this.cancelled = cancelled;
+  }
+}
+
+async function git(
+  cwd: string,
+  args: string[],
+  extra: { header?: string; signal?: AbortSignal } = {},
+): Promise<string> {
   const pre = extra.header ? ["-c", `http.extraHeader=${extra.header}`] : [];
   try {
     const { stdout } = await exec("git", [...pre, ...args], {
       cwd,
       maxBuffer: MAX_DIFF_BYTES * 2,
+      signal: extra.signal,
+      timeout: 10 * 60_000,
+      killSignal: "SIGKILL",
       env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
     });
     return stdout;
   } catch (err) {
-    const e = err as { stderr?: string; message: string };
-    throw new WorkspaceError(`git ${args[0]} failed: ${(e.stderr || e.message).trim()}`);
+    if (extra.signal?.aborted || (err instanceof Error && err.name === "AbortError")) {
+      throw new WorkspaceError(`git ${args[0]} was cancelled`, true);
+    }
+    const stderr =
+      err instanceof Error && "stderr" in err && typeof err.stderr === "string" ? err.stderr : "";
+    const message = err instanceof Error ? err.message : String(err);
+    throw new WorkspaceError(`git ${args[0]} failed: ${(stderr || message).trim()}`);
   }
 }
 
@@ -33,17 +52,17 @@ export async function cloneRepo(opts: {
   branch: string;
   dir: string;
   token?: string;
+  signal?: AbortSignal;
 }): Promise<{ baseSha: string }> {
+  const local = { signal: opts.signal };
   const header = opts.token ? `Authorization: Bearer ${opts.token}` : undefined;
   await git(
     opts.dir,
     ["clone", "--quiet", "--branch", opts.branch, "--single-branch", "--depth", "50", opts.url, "."],
-    {
-      ...(header ? { header } : {}),
-    },
+    { ...local, header },
   );
-  await git(opts.dir, ["remote", "remove", "origin"]);
-  const baseSha = (await git(opts.dir, ["rev-parse", "HEAD"])).trim();
+  await git(opts.dir, ["remote", "remove", "origin"], local);
+  const baseSha = (await git(opts.dir, ["rev-parse", "HEAD"], local)).trim();
   return { baseSha };
 }
 
@@ -55,17 +74,19 @@ export async function cloneRepo(opts: {
 export async function computeDiff(
   dir: string,
   baseSha: string,
+  signal?: AbortSignal,
 ): Promise<{ patch: string; changedFiles: string[] } | null> {
-  await git(dir, ["add", "-A"]);
-  const patch = await git(dir, ["diff", "--cached", "--binary", baseSha]);
+  const extra = { signal };
+  await git(dir, ["add", "-A"], extra);
+  const patch = await git(dir, ["diff", "--cached", "--binary", baseSha], extra);
   if (!patch.trim()) return null;
   if (Buffer.byteLength(patch) > MAX_DIFF_BYTES) {
     throw new WorkspaceError(
       `diff is larger than ${MAX_DIFF_BYTES} bytes; a build artifact probably slipped in`,
     );
   }
-  const changedFiles = (await git(dir, ["diff", "--cached", "--name-only", baseSha]))
-    .split("\n")
+  const changedFiles = (await git(dir, ["diff", "--cached", "--name-only", "-z", baseSha], extra))
+    .split("\0")
     .filter(Boolean);
   return { patch, changedFiles };
 }

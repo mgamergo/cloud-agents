@@ -42,7 +42,7 @@ afterAll(() => {
   server.close();
 });
 
-async function run(prompt: string) {
+async function run(prompt: string, LinkClass = LocalLink) {
   const spec: RunSpec = {
     runId: crypto.randomUUID(),
     taskId: crypto.randomUUID(),
@@ -55,7 +55,7 @@ async function run(prompt: string) {
   };
   const out = await mkdtemp(path.join(tmpdir(), "ca-out-"));
   const lines: string[] = [];
-  const link = new LocalLink(spec, out, (l) => lines.push(l));
+  const link = new LinkClass(spec, out, (l) => lines.push(l));
   const outcome = await executeRun({
     runId: spec.runId,
     link,
@@ -109,6 +109,27 @@ describe("executeRun against the mock model", () => {
     expect(outcome).toEqual({ kind: "failed", code: "refused" });
     expect(link.finished[0]).toMatchObject({ type: "fail", code: "refused" });
   }, 60_000);
+
+  it.each(["diff", "transcript"] as const)(
+    "reports a failed %s upload",
+    async (failKind) => {
+      class FailingUploadLink extends LocalLink {
+        override async upload(kind: "diff" | "transcript", body: string): Promise<string> {
+          if (kind === failKind) throw new Error("upload rejected");
+          return super.upload(kind, body);
+        }
+      }
+
+      const { outcome, link } = await run("[mock:workflow]", FailingUploadLink);
+      expect(outcome).toEqual({ kind: "failed", code: "artifact_upload_failed" });
+      expect(link.finished[0]).toMatchObject({
+        type: "fail",
+        code: "artifact_upload_failed",
+        message: "upload rejected",
+      });
+    },
+    60_000,
+  );
 
   it("reports a clone failure", async () => {
     const spec = { gitUrl: () => path.join(tmpdir(), "does-not-exist.git") };

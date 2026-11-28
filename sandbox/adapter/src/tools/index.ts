@@ -24,6 +24,7 @@ export type ToolContext = {
   /** Where full copies of truncated outputs go, so the model can grep them later. */
   outputDir: string;
   commandTimeoutMs: number;
+  signal?: AbortSignal;
 };
 
 export type ToolCall = { id: string; name: string; input: unknown };
@@ -51,14 +52,20 @@ export async function runTool(ctx: ToolContext, call: ToolCall): Promise<ToolOut
     raw = err instanceof ToolError ? err.message : `tool failed: ${(err as Error).message}`;
   }
   let pointer: string | undefined;
+  let spillError = "";
   if (raw.length > MODEL_LIMIT) {
     pointer = path.join(ctx.outputDir, `${call.id}.log`);
-    await mkdir(ctx.outputDir, { recursive: true });
-    await writeFile(pointer, raw, "utf8");
+    try {
+      await mkdir(ctx.outputDir, { recursive: true });
+      await writeFile(pointer, raw, "utf8");
+    } catch (err) {
+      pointer = undefined;
+      spillError = `\n[full output could not be saved: ${err instanceof Error ? err.message : String(err)}]`;
+    }
   }
   const forModel = headTail(raw, MODEL_LIMIT, pointer);
   return {
-    forModel: forModel.text,
+    forModel: forModel.text + spillError,
     preview: headTail(raw, PREVIEW_LIMIT).text,
     isError,
     truncated: forModel.truncated,
@@ -72,7 +79,8 @@ async function dispatch(ctx: ToolContext, call: ToolCall): Promise<string> {
       ctx.bash.restart();
       return "bash restarted";
     }
-    const r = await ctx.bash.run(input.command, ctx.commandTimeoutMs);
+    const r = await ctx.bash.run(input.command, ctx.commandTimeoutMs, ctx.signal);
+    if (r.cancelled) throw new ToolError("command cancelled");
     if (r.timedOut) throw new ToolError(r.output);
     const status = r.exitCode === 0 ? "" : `\n[exit code: ${r.exitCode ?? "none"}]`;
     return `${r.output}${status}` || "(no output)";

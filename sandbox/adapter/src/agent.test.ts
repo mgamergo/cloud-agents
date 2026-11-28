@@ -68,7 +68,7 @@ const deps = (callModel: ModelCall, signal = new AbortController().signal) => ({
     commandTimeoutMs: 1000,
   },
   emit: (e: RunEventDraft) => events.push(e),
-  backpressure: async () => {},
+  backpressure: async (_signal: AbortSignal) => {},
   signal,
 });
 

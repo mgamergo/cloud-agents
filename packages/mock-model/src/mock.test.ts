@@ -41,15 +41,24 @@ describe("mock model", () => {
     expect(msg.usage.cache_creation_input_tokens).toBeGreaterThan(0);
   });
 
-  it("follows the bugfix script on the fixture repo and finishes", () => {
+  it.each([
+    ["fail 0", "`npm test` now passes"],
+    ["fail 1", "the fix is not verified"],
+  ])("follows the bugfix script and reports the final result (%s)", (lastResult, summary) => {
     const user = (text: string) => ({ role: "user", content: [{ type: "tool_result", content: text }] });
-    const conv = [{ role: "user", content: "fix the test" }];
+    const conv: MockRequest["messages"] = [{ role: "user", content: "fix the test" }];
     const replies = [];
-    const results = ["src/math.js\npackage.json", "1 failing", "     3\t  return a - b;", "Replaced", "pass"];
+    const results = [
+      "src/math.js\npackage.json",
+      "1 failing",
+      "     3\t  return a - b;",
+      "Replaced",
+      lastResult,
+    ];
     for (const r of results) {
       const turn = nextTurn({ messages: conv });
       replies.push(turn);
-      conv.push({ role: "assistant", content: turn.content as never }, user(r) as never);
+      conv.push({ role: "assistant", content: turn.content }, user(r));
     }
     replies.push(nextTurn({ messages: conv }));
     expect(replies.map((t) => t.stopReason)).toEqual([
@@ -60,6 +69,7 @@ describe("mock model", () => {
       "tool_use",
       "end_turn",
     ]);
+    expect(replies.at(-1)?.content).toEqual([{ type: "text", text: expect.stringContaining(summary) }]);
   });
 
   it("refuses and loops on request", () => {

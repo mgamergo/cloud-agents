@@ -107,6 +107,11 @@ export function nextTurn(req: MockRequest): MockTurn {
     case 4:
       return tools(say("Re-running the tests."), bash(id(0), "npm test 2>&1 | tail -25"));
     default:
+      if (!lastResult.includes("fail 0")) {
+        return finish(
+          "I changed `add` in `src/math.js`, but the test run still reports failures, so the fix is not verified.",
+        );
+      }
       return finish(
         [
           "Fixed `add` in `src/math.js`, which subtracted its arguments instead of adding them.",

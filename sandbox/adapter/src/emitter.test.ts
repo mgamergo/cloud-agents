@@ -67,4 +67,13 @@ describe("Emitter", () => {
     setTimeout(() => e.ack(1), 10);
     expect(await e.drain(1000)).toBe(true);
   });
+
+  it("stops waiting for acknowledgements when cancelled", async () => {
+    const { e } = setup();
+    for (let i = 0; i < 5001; i++) e.emit(log("unacked"));
+    const ac = new AbortController();
+    const pending = e.backpressure(ac.signal);
+    ac.abort();
+    await pending;
+  }, 1000);
 });
