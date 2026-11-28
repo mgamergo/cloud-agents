@@ -3,7 +3,7 @@ import { claimNext } from "./claim.ts";
 import { ownership, releaseLeases, renewLeases, saveSandboxId } from "./leases.ts";
 import { transition } from "./runs.ts";
 import { seedRun, startTestDb, type TestDb } from "./testing.ts";
-import { findOverdue } from "./watchdog.ts";
+import { failStalled, findOverdue } from "./watchdog.ts";
 
 let db: TestDb;
 beforeAll(async () => {
@@ -123,4 +123,22 @@ it("findOverdue reports deadline, stalled and provision timeouts", async () => {
       { id: provisionTimeout, status: "PROVISIONING", sandboxId: null, reason: "provision_timeout" },
     ]),
   );
+});
+
+it("failStalled re-checks the stall in the same update", async () => {
+  const resumed = await seedClaimedRun(crypto.randomUUID());
+  const stalled = await seedClaimedRun(crypto.randomUUID());
+  for (const runId of [resumed, stalled]) await transition(db.pool, { runId, to: "RUNNING" });
+  await db.pool.query("UPDATE runs SET last_event_at = now() - interval '11 minutes' WHERE id = $1", [
+    stalled,
+  ]);
+  // findOverdue saw it stalled, but an event arrived before the watchdog acted.
+  await db.pool.query("UPDATE runs SET last_event_at = now() WHERE id = $1", [resumed]);
+
+  expect(await failStalled(db.pool, resumed, "w1", 10)).toBeNull();
+  expect(await failStalled(db.pool, stalled, "w1", 10)).toMatchObject({
+    status: "FAILED",
+    errorCode: "stalled",
+  });
+  expect(await failStalled(db.pool, stalled, "w2", 10)).toBeNull();
 });

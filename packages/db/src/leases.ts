@@ -13,7 +13,7 @@ export async function renewLeases(
 ): Promise<LeaseState[]> {
   if (runIds.length === 0) return [];
   const { rows } = await q.query<LeaseState>(
-    `UPDATE runs SET lease_expires_at = now() + make_interval(secs => $3)
+    `UPDATE runs SET lease_expires_at = clock_timestamp() + make_interval(secs => $3)
       WHERE id = ANY($2::uuid[]) AND worker_id = $1
         AND status IN ('PROVISIONING','RUNNING','FINALIZING','CANCELLING')
      RETURNING id, status, sandbox_id AS "sandboxId"`,

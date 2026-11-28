@@ -74,7 +74,13 @@ export class DockerProvider implements SandboxProvider {
       return { sandboxId: info.Id };
     }
 
-    await container.start();
+    try {
+      await container.start();
+    } catch (err) {
+      // Nobody learns the id of a container that failed to start, so remove it (and its volume) here.
+      await container.remove({ force: true, v: true }).catch(() => {});
+      throw err;
+    }
     return { sandboxId: container.id };
   }
 

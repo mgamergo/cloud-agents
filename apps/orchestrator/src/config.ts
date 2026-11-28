@@ -62,6 +62,14 @@ export function configFromEnv(env?: NodeJS.ProcessEnv): OrchestratorConfig {
     },
     env,
   );
+  // heartbeat < self-fence < lease: a renewal must land before the fence closes, and the fence must close
+  // before the lease can expire, so a replica never acts on a lease another replica may already hold.
+  const leaseMs = values.LEASE_SECONDS * 1000;
+  if (!(values.HEARTBEAT_MS * 2 <= values.SELF_FENCE_MS && values.SELF_FENCE_MS < leaseMs)) {
+    throw new Error(
+      `invalid timing: need HEARTBEAT_MS * 2 <= SELF_FENCE_MS < LEASE_SECONDS * 1000 (got ${values.HEARTBEAT_MS}, ${values.SELF_FENCE_MS}, ${leaseMs})`,
+    );
+  }
   return {
     workerId: `${hostname()}-${randomUUID().slice(0, 8)}`,
     runTokenSecret: values.RUN_TOKEN_SECRET,

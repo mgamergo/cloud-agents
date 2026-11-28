@@ -3,6 +3,7 @@ import type { FailArgs, OverdueReason, Pool, RunRow } from "@ca/db";
 import {
   claimNext,
   failRun,
+  failStalled,
   findOverdue,
   getRun,
   releaseLeases,
@@ -155,14 +156,16 @@ export class Orchestrator {
         labels: { [LABELS.taskId]: run.taskId },
       }));
     } catch (err) {
-      await failRun(pool, {
+      const { run: failed } = await failRun(pool, {
         runId: run.id,
         code: "provision_failed",
         message: err instanceof Error ? err.message : String(err),
         workerId,
         from: ["PROVISIONING"],
       });
-      this.owned.delete(run.id);
+      // The CAS loses when the run moved on meanwhile (e.g. a cancel): finish it from its real state.
+      if (failed) this.owned.delete(run.id);
+      else await this.reconcile(run.id);
       return;
     }
 
@@ -241,8 +244,9 @@ export class Orchestrator {
   async heartbeatOnce(): Promise<void> {
     const { pool, log, config } = this.deps;
     const ids = this.ownedRunIds;
+    const sentAt = this.fence.stamp();
     if (ids.length === 0) {
-      this.fence.heartbeatSucceeded();
+      this.fence.heartbeatSucceeded(sentAt);
       return;
     }
     let renewed: Awaited<ReturnType<typeof renewLeases>>;
@@ -252,7 +256,7 @@ export class Orchestrator {
       log.warn({ err }, "orchestrator heartbeat failed");
       return;
     }
-    this.fence.heartbeatSucceeded();
+    this.fence.heartbeatSucceeded(sentAt);
     const renewedIds = new Set(renewed.map(({ id }) => id));
     const pending = [];
     for (const { id, status } of renewed) {
@@ -277,15 +281,19 @@ export class Orchestrator {
         to: "TIMED_OUT",
         from: ["PROVISIONING", "RUNNING"],
       },
-      stalled: { code: "stalled", message: `no events for ${stallMinutes} minutes`, from: ["RUNNING"] },
       provision_timeout: {
         code: "provision_timeout",
         message: "the sandbox never connected",
         from: ["PROVISIONING"],
       },
-    } satisfies Record<OverdueReason, Omit<FailArgs, "runId" | "workerId">>;
+    } satisfies Record<Exclude<OverdueReason, "stalled">, Omit<FailArgs, "runId" | "workerId">>;
     for (const { id, reason } of overdue) {
-      const { run, retryRunId } = await failRun(pool, { runId: id, workerId, ...failures[reason] });
+      // A stall must be re-checked in the failing UPDATE itself: a progress write can land between
+      // findOverdue and the transition, and a run that resumed must not be failed.
+      const { run, retryRunId } =
+        reason === "stalled"
+          ? { run: await failStalled(pool, id, workerId, stallMinutes), retryRunId: null }
+          : await failRun(pool, { runId: id, workerId, ...failures[reason] });
       log.info(
         { runId: id, reason, status: run?.status, retryRunId },
         "orchestrator watchdog handled overdue run",

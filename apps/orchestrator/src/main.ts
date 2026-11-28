@@ -15,9 +15,10 @@ const pool = createPool(databaseUrl, {
 const provider = new DockerProvider();
 const orchestrator = new Orchestrator({ pool, databaseUrl, provider, log, config });
 
-await orchestrator.start();
-log.info({ workerId: config.workerId }, "orchestrator started");
+// Registered before start(): a SIGTERM during startup must still release the leases claimed so far.
 onShutdown(log).add(async () => {
   await orchestrator.stop();
   await pool.end();
 });
+await orchestrator.start();
+log.info({ workerId: config.workerId }, "orchestrator started");
