@@ -14,7 +14,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  await rm(root, { recursive: true, force: true });
+  // On Windows a just-killed git process can hold the directory for a moment (EBUSY).
+  await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 describe("workspace", () => {
