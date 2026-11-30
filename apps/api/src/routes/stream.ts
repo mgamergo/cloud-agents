@@ -108,7 +108,7 @@ export function registerStreamRoutes(app: FastifyInstance, { pool, tailer, bus }
   }
 
   app.get("/v1/runs/:id/stream", async (request, reply) => {
-    const { id: ownerId } = authenticatedUser(request);
+    const { id: ownerId, expiresAt } = authenticatedUser(request);
     const { id } = RunParams.parse(request.params);
     const run = await getOwnedRun(pool, ownerId, id);
     if (!run) return sendError(reply, "not_found", "run not found");
@@ -194,9 +194,11 @@ export function registerStreamRoutes(app: FastifyInstance, { pool, tailer, bus }
       channel.close();
     }
 
+    const expiry = setTimeout(channel.close, Math.max(0, expiresAt - Date.now())).unref();
     channel.onClose(() => {
       sub.close();
       clearTimeout(idleTimer);
+      clearTimeout(expiry);
     });
     if (channel.closed) return;
 

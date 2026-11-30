@@ -376,7 +376,10 @@ it("dashboard: snapshot then changes", async () => {
   });
 });
 
-it("closes an open dashboard stream at JWT expiry and rejects reconnect", async () => {
+it.each([
+  { name: "dashboard", url: () => dashboardStream },
+  { name: "run", url: (runId: string) => runStream(runId) },
+])("closes an open $name stream at JWT expiry and rejects reconnect", async ({ url }) => {
   const { runId } = await createRun(await login("Expiring"));
   const expiresAt = Math.floor(Date.now() / 1000) + 5;
   const token = await new SignJWT({ name: "Expiring" })
@@ -386,13 +389,13 @@ it("closes an open dashboard stream at JWT expiry and rejects reconnect", async 
     .setExpirationTime(expiresAt)
     .sign(new TextEncoder().encode(sessionSecret));
   const cookie = `${SESSION_COOKIE}=${token}`;
-  const stream = await openStream(dashboardStream, { cookie });
+  const stream = await openStream(url(runId), { cookie });
   expect(StatusChange.parse((await stream.next(isStatus)).data).runId).toBe(runId);
   expect(stream.finished).toBe(false);
   await expect.poll(() => stream.finished, { timeout: 7000 }).toBe(true);
   expect(Date.now()).toBeGreaterThanOrEqual(expiresAt * 1000);
 
-  const response = await app.inject({ method: "GET", url: dashboardStream, headers: { cookie } });
+  const response = await app.inject({ method: "GET", url: url(runId), headers: { cookie } });
   expect(response.statusCode).toBe(401);
 });
 
