@@ -24,6 +24,7 @@ const exec = promisify(execFile);
 const SECRET = "test-only-run-token-secret-that-is-long-enough";
 const REPO = "acme/sample-repo";
 const INFO_REFS = `/git/${REPO}.git/info/refs?service=git-upload-pack`;
+const UPLOAD_PACK = `/git/${REPO}.git/git-upload-pack`;
 const MESSAGES = "/llm/v1/messages";
 const COUNT = `${MESSAGES}/count_tokens`;
 const modelRequest = {
@@ -210,10 +211,12 @@ it("returns HTTP 413 for a 33 MiB model request", async () => {
 });
 
 it.each([
-  { route: "model", reason: "finished" },
+  { route: "mock model", reason: "finished" },
+  { route: "live model", reason: "finished" },
   { route: "Git", reason: "finished" },
-  { route: "model", reason: "over budget" },
+  { route: "live model", reason: "over budget" },
 ])("refuses a $route upload when the run becomes $reason mid-request", async ({ route, reason }) => {
+  const isGit = route === "Git";
   let upstreamRequests = 0;
   const upstream = await startUpstream((req, res) => {
     upstreamRequests += 1;
@@ -221,7 +224,7 @@ it.each([
     res.end();
   });
   const { url, proxy } = await startProxy({
-    modelMode: "live",
+    modelMode: route === "mock model" ? "mock" : "live",
     anthropicBaseUrl: upstream,
     anthropicApiKey: "sk-real",
     gitUpstream: upstream,
@@ -230,24 +233,34 @@ it.each([
   proxy.server.prependOnceListener("request", (req) => {
     incoming = req;
   });
-  const path = route === "model" ? MESSAGES : `/git/${REPO}.git/git-upload-pack`;
+  const path = isGit ? UPLOAD_PACK : MESSAGES;
+  const headers = {
+    ...bearer(run.token),
+    "content-type": isGit ? "application/x-git-upload-pack-request" : "application/json",
+    ...(isGit ? { "git-protocol": "version=2" } : {}),
+  };
   const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
   const writer = writable.getWriter();
   const controller = new AbortController();
   const response = fetch(url + path, {
     method: "POST",
-    headers: bearer(run.token),
+    headers,
     body: readable,
     duplex: "half",
     signal: controller.signal,
   });
   try {
-    const body = new TextEncoder().encode(JSON.stringify(modelRequest));
+    const body = new TextEncoder().encode(
+      isGit ? "0014command=ls-refs\n00010000" : JSON.stringify(modelRequest),
+    );
     await writer.write(body.subarray(0, 1));
+    // Only the handler consumes the body, after its first authorization check.
     await expect.poll(() => incoming?.readableDidRead).toBe(true);
     expect(upstreamRequests).toBe(0);
     if (reason === "finished") {
-      await transition(db.pool, { runId: run.runId, to: "FAILED" });
+      expect(await transition(db.pool, { runId: run.runId, from: ["RUNNING"], to: "FAILED" })).toMatchObject({
+        status: "FAILED",
+      });
     } else {
       await db.pool.query("UPDATE runs SET token_budget = 50, input_tokens = 60 WHERE id = $1", [run.runId]);
     }
@@ -257,10 +270,18 @@ it.each([
     const refused = await response;
     expect(refused.status).toBe(403);
     expect(upstreamRequests).toBe(0);
-    if (route === "Git") {
+    if (isGit) {
       expect(await refused.text()).toBe("run is FAILED");
     } else if (reason === "finished") {
-      expect(await refused.json()).toMatchObject({ error: { type: "permission_error" } });
+      expect(await refused.json()).toMatchObject({
+        error: { type: "permission_error", message: "run is FAILED" },
+      });
+      expect(await getRun(db.pool, run.runId)).toMatchObject({
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+      });
     } else {
       expect(refused.headers.get("x-should-retry")).toBe("false");
       expect(await refused.json()).toMatchObject({ error: { type: "budget_exceeded" } });
@@ -383,6 +404,26 @@ it("counts tokens without metering the request in mock or live mode", async () =
     cacheWriteTokens: 10,
   });
   expect(paths).toEqual(["/v1/messages/count_tokens?beta=true", "/v1/messages"]);
+});
+
+it("accumulates usage across model calls for the same run", async () => {
+  const anthropicBaseUrl = await startUpstream((req, res) => {
+    req.resume();
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ usage: liveUsage }));
+  });
+  const { url } = await startProxy({ modelMode: "live", anthropicBaseUrl, anthropicApiKey: "sk-real" });
+  for (let call = 1; call <= 3; call += 1) {
+    const reply = await messages(url, run.token);
+    expect(reply.status).toBe(200);
+    expect(await reply.json()).toEqual({ usage: liveUsage });
+    expect(await getRun(db.pool, run.runId)).toMatchObject({
+      inputTokens: call * liveUsage.input_tokens,
+      outputTokens: call * liveUsage.output_tokens,
+      cacheReadTokens: call * liveUsage.cache_read_input_tokens,
+      cacheWriteTokens: call * liveUsage.cache_creation_input_tokens,
+    });
+  }
 });
 
 it("aborts a disconnected live stream and records the usage already received", async () => {
