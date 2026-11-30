@@ -16,6 +16,7 @@ import { registerTaskRoutes } from "./routes/tasks.ts";
 export type ApiConfig = {
   sessionSecret: string;
   cookieSecure: boolean;
+  enableDevLogin: boolean;
   devRepos: { fullName: string; installationId: number; defaultBranch: string }[];
 };
 

@@ -47,7 +47,7 @@ beforeAll(async () => {
     tailerRedis,
     blobs: new MemoryBlobStore(),
     log,
-    config: { sessionSecret: "s".repeat(40), cookieSecure: false, devRepos: [repo] },
+    config: { sessionSecret: "s".repeat(40), cookieSecure: false, enableDevLogin: true, devRepos: [repo] },
   });
   baseUrl = await app.listen({ port: 0, host: "127.0.0.1" });
 });

@@ -40,7 +40,7 @@ beforeAll(async () => {
     tailerRedis: createRedis(cache.url, "api-tailer"),
     blobs,
     log,
-    config: { sessionSecret: "s".repeat(40), cookieSecure: false, devRepos: [repo] },
+    config: { sessionSecret: "s".repeat(40), cookieSecure: false, enableDevLogin: true, devRepos: [repo] },
   });
 });
 

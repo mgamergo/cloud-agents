@@ -4,13 +4,41 @@ import Fastify from "fastify";
 import { expect, it } from "vitest";
 import { registerAuthRoutes } from "./auth.ts";
 
-it("folds case in dev identities while preserving spaces and hyphens", async () => {
+it("returns 404 for development login when disabled", async () => {
   const app = Fastify();
   app.register(cookie);
-  registerAuthRoutes(app, { sessionSecret: "s".repeat(40), cookieSecure: false, devRepos: [] });
+  registerAuthRoutes(app, {
+    sessionSecret: "s".repeat(40),
+    cookieSecure: false,
+    enableDevLogin: false,
+    devRepos: [],
+  });
+
+  try {
+    const response = await app.inject({
+      method: "POST",
+      url: "/v1/auth/dev-login",
+      payload: { name: "Ada" },
+    });
+    expect(response.statusCode).toBe(404);
+  } finally {
+    await app.close();
+  }
+});
+
+it("allows development login when enabled and preserves distinct identities", async () => {
+  const app = Fastify();
+  app.register(cookie);
+  registerAuthRoutes(app, {
+    sessionSecret: "s".repeat(40),
+    cookieSecure: false,
+    enableDevLogin: true,
+    devRepos: [],
+  });
   async function devLogin(name: string) {
     const response = await app.inject({ method: "POST", url: "/v1/auth/dev-login", payload: { name } });
     expect(response.statusCode).toBe(200);
+    expect(response.headers["set-cookie"]).toMatch(/^ca_session=/);
     return Me.parse(response.json()).id;
   }
 
