@@ -73,6 +73,9 @@ services:
       REDIS_URL: &redis-url redis://redis:6379
       SESSION_SECRET: ${SESSION_SECRET:-dev-session-secret-change-me-0123456789}
       DEV_REPOS: acme/sample-repo:1:main
+      # Local stack only: the smoke test and the web UI sign in by name. The API refuses dev login in production.
+      NODE_ENV: development
+      ENABLE_DEV_LOGIN: "true"
     depends_on: &app-deps
       migrate: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
