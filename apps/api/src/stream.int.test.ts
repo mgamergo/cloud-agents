@@ -8,12 +8,14 @@ import {
   createRedis,
   keys,
   MemoryBlobStore,
+  type Redis,
   RUN_STREAM_MAXLEN,
 } from "@ca/server-kit";
 import { startTestRedis, type TestRedis } from "@ca/server-kit/testing";
 import type { FastifyInstance } from "fastify";
-import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { buildApp } from "./app.ts";
+import { StatusBus } from "./live/status-bus.ts";
 import { RunTailer } from "./live/tailer.ts";
 
 type SseEvent = { id?: number; event: string; data: unknown };
@@ -22,6 +24,7 @@ const repo = { fullName: "acme/sample-repo", installationId: 42, defaultBranch: 
 const controllers = new Set<AbortController>();
 let db: TestDb;
 let cache: TestRedis;
+let tailerRedis: Redis;
 let app: FastifyInstance;
 let baseUrl: string;
 
@@ -36,11 +39,12 @@ beforeAll(async () => {
   ]);
   const log = createLogger("test");
   log.level = "silent";
+  tailerRedis = createRedis(cache.url, "api-tailer");
   app = await buildApp({
     pool: db.pool,
     databaseUrl: db.url,
     redis: cache.redis,
-    tailerRedis: createRedis(cache.url, "api-tailer"),
+    tailerRedis,
     blobs: new MemoryBlobStore(),
     log,
     config: { sessionSecret: "s".repeat(40), cookieSecure: false, devRepos: [repo] },
@@ -49,6 +53,7 @@ beforeAll(async () => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const controller of controllers) controller.abort();
   controllers.clear();
 });
@@ -183,6 +188,14 @@ function sequence(count: number): number[] {
   return Array.from({ length: count }, (_, i) => i + 1);
 }
 
+function deferred() {
+  let resolve = () => {};
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 async function insertHistory(runId: string, seqs: number[] | number): Promise<void> {
   const payload = { level: "info", message: "m" };
   if (typeof seqs === "number") {
@@ -263,6 +276,56 @@ it("sends status changes and ends after a terminal status", async () => {
   await expect.poll(() => stream.finished).toBe(true);
 });
 
+it("waits for Redis events newer than the recorded progress before sending end", async () => {
+  const cookie = await login("Terminal watermark");
+  const { runId } = await createRun(cookie);
+  await appendEvent(cache.redis, log(runId, 1));
+  const paused = deferred();
+  const resume = deferred();
+  const read = tailerRedis.xread.bind(tailerRedis);
+  vi.spyOn(tailerRedis, "xread").mockImplementation(async (...args) => {
+    if (args.includes(keys.runEvents(runId))) {
+      paused.resolve();
+      await resume.promise;
+    }
+    return read(...args);
+  });
+  const watermark = vi.spyOn(RunTailer.prototype, "latestSeq");
+  try {
+    const stream = await openStream(runStream(runId), { cookie });
+    await expectThrough(stream, 1);
+    await paused.promise;
+    await appendEvent(cache.redis, log(runId, 2));
+    await transition(db.pool, { runId, to: "FAILED" });
+    await expect.poll(() => watermark.mock.calls.length, { timeout: 6000 }).toBeGreaterThanOrEqual(2);
+    expect(stream.events.some(({ event }) => event === "end")).toBe(false);
+    expect(runEventIds(stream.events)).toEqual([1]);
+
+    resume.resolve();
+    await expectThrough(stream, 2);
+    await stream.next(({ event }) => event === "end");
+    expect(runEventIds(stream.events)).toEqual([1, 2]);
+  } finally {
+    resume.resolve();
+  }
+});
+
+it("closes without end on a failed terminal watermark read and lets the viewer resume", async () => {
+  const cookie = await login("Unavailable watermark");
+  const { runId } = await createRun(cookie);
+  await appendEvent(cache.redis, log(runId, 1));
+  vi.spyOn(RunTailer.prototype, "latestSeq").mockRejectedValueOnce(new Error("Redis read failed"));
+  await transition(db.pool, { runId, to: "FAILED" });
+  const stream = await openStream(runStream(runId), { cookie });
+  await expectThrough(stream, 1);
+  await expect.poll(() => stream.finished, { timeout: 5000 }).toBe(true);
+  expect(stream.events.some(({ event }) => event === "end")).toBe(false);
+
+  const resumed = await openStream(runStream(runId), { cookie, lastEventId: 1 });
+  await resumed.next(({ event }) => event === "end");
+  expect(runEventIds(resumed.events)).toEqual([]);
+});
+
 it("hides other users' runs", async () => {
   const alice = await login("Alice");
   const bob = await login("Bob");
@@ -317,17 +380,31 @@ it("dashboard recovers a terminal status missed during a LISTEN outage", async (
   const isOwnStatus = (event: SseEvent) => isStatus(event) && StatusChange.parse(event.data).runId === runId;
   expect(StatusChange.parse((await stream.next(isOwnStatus)).data).status).toBe("QUEUED");
 
-  const { rows } = await db.pool.query<{ terminated: boolean }>(
-    `SELECT pg_terminate_backend(pid, 500) AS terminated FROM pg_stat_activity
-      WHERE pid <> pg_backend_pid() AND query = 'LISTEN run_status'`,
-  );
-  expect(rows).toEqual([{ terminated: true }]);
-  await transition(db.pool, { runId, to: "FAILED" });
-  const failed = await stream.next(
-    (event) => isOwnStatus(event) && StatusChange.parse(event.data).status === "FAILED",
-  );
-  expect(StatusChange.parse(failed.data)).toEqual({ runId, taskId, status: "FAILED" });
-  expect(stream.finished).toBe(false);
+  const resume = deferred();
+  const start = StatusBus.prototype.start;
+  const reconnect = vi.spyOn(StatusBus.prototype, "start").mockImplementation(async function (
+    this: StatusBus,
+  ) {
+    await resume.promise;
+    await start.call(this);
+  });
+  try {
+    const { rows } = await db.pool.query<{ terminated: boolean }>(
+      `SELECT pg_terminate_backend(pid, 500) AS terminated FROM pg_stat_activity
+        WHERE pid <> pg_backend_pid() AND query = 'LISTEN run_status'`,
+    );
+    expect(rows).toEqual([{ terminated: true }]);
+    await expect.poll(() => reconnect.mock.calls.length, { timeout: 5000 }).toBe(1);
+    await transition(db.pool, { runId, to: "FAILED" });
+    resume.resolve();
+    const failed = await stream.next(
+      (event) => isOwnStatus(event) && StatusChange.parse(event.data).status === "FAILED",
+    );
+    expect(StatusChange.parse(failed.data)).toEqual({ runId, taskId, status: "FAILED" });
+    expect(stream.finished).toBe(false);
+  } finally {
+    resume.resolve();
+  }
 });
 
 it("one Redis reader for many viewers", async () => {
@@ -351,6 +428,70 @@ it("takes events newer than the Redis window start from Redis even if Postgres h
   const stream = await openStream(runStream(runId), { cookie });
   await expectThrough(stream, 4);
   expect(runEventIds(stream.events)).toEqual(sequence(4));
+});
+
+it("includes events already persisted within and beyond the Redis snapshot", async () => {
+  const cookie = await login("Persist first");
+  const { runId } = await createRun(cookie);
+  await insertHistory(runId, [1, 3, 5]);
+  await appendEvent(cache.redis, delta(runId, 2));
+  await appendEvent(cache.redis, delta(runId, 4));
+  await transition(db.pool, { runId, to: "FAILED" });
+  const stream = await openStream(runStream(runId), { cookie });
+  await stream.next(({ event }) => event === "end");
+  expect(runEventIds(stream.events)).toEqual([1, 2, 3, 4, 5]);
+});
+
+it("recovers history persisted and trimmed between the first history read and the Redis snapshot", async () => {
+  const cookie = await login("Late persistence");
+  const { runId } = await createRun(cookie);
+  await insertHistory(runId, [1, 3]);
+  for (const seq of [2, 3, 4]) await appendEvent(cache.redis, log(runId, seq));
+  const watch = RunTailer.prototype.watch;
+  vi.spyOn(RunTailer.prototype, "watch").mockImplementation(function (this: RunTailer, ...args) {
+    const subscription = watch.apply(this, args);
+    return {
+      ...subscription,
+      async backlog() {
+        await insertHistory(runId, [2]);
+        await cache.redis.xtrim(keys.runEvents(runId), "MAXLEN", 1);
+        return subscription.backlog();
+      },
+    };
+  });
+
+  const stream = await openStream(runStream(runId), { cookie });
+  await expectThrough(stream, 4);
+  expect(runEventIds(stream.events)).toEqual([1, 2, 3, 4]);
+});
+
+it("orders a trimmed delta already buffered by the tailer before newer durable history", async () => {
+  const cookie = await login("Buffered history");
+  const { runId } = await createRun(cookie);
+  await insertHistory(runId, [1, 3]);
+  await appendEvent(cache.redis, log(runId, 1));
+  const fast = await openStream(runStream(runId), { cookie });
+  await expectThrough(fast, 1);
+
+  const watch = RunTailer.prototype.watch;
+  vi.spyOn(RunTailer.prototype, "watch").mockImplementation(function (this: RunTailer, ...args) {
+    const subscription = watch.apply(this, args);
+    return {
+      ...subscription,
+      async backlog() {
+        await appendEvent(cache.redis, delta(runId, 2));
+        await appendEvent(cache.redis, log(runId, 3));
+        await appendEvent(cache.redis, log(runId, 4));
+        await expectThrough(fast, 4);
+        await cache.redis.xtrim(keys.runEvents(runId), "MAXLEN", 1);
+        return subscription.backlog();
+      },
+    };
+  });
+
+  const stream = await openStream(runStream(runId), { cookie });
+  await expectThrough(stream, 4);
+  expect(runEventIds(stream.events)).toEqual([1, 2, 3, 4]);
 });
 
 it("uses Postgres alone when the live stream has expired", async () => {
@@ -478,5 +619,34 @@ it("counts unsent replay batches against a slow viewer's live buffer limit", asy
     releaseBacklog?.();
     releaseDrain?.();
     await Promise.all([replaying, tailer.stop()]);
+  }
+});
+
+it("merges a trimmed buffered delta and overlapping events with the Redis backlog", async () => {
+  const cookie = await login("Buffered replay");
+  const { runId } = await createRun(cookie);
+  await appendEvent(cache.redis, log(runId, 1));
+  const logger = createLogger("test");
+  logger.level = "silent";
+  const tailer = new RunTailer(createRedis(cache.url, "test-buffered-replay"), logger, { blockMs: 50 });
+  const fast = tailer.watch(runId, 0);
+  const fastSeen: number[] = [];
+  const slowSeen: number[] = [];
+  tailer.start();
+  const slow = tailer.watch(runId, 1);
+  try {
+    await fast.flush(({ seq }) => fastSeen.push(seq));
+    await appendEvent(cache.redis, delta(runId, 2));
+    await appendEvent(cache.redis, log(runId, 3));
+    await expect.poll(() => fastSeen.at(-1)).toBe(3);
+    await cache.redis.xtrim(keys.runEvents(runId), "MAXLEN", 1);
+    await slow.flush(({ seq }) => slowSeen.push(seq));
+    await appendEvent(cache.redis, log(runId, 4));
+    await expect.poll(() => slowSeen.at(-1)).toBe(4);
+    expect(slowSeen).toEqual([2, 3, 4]);
+  } finally {
+    slow.close();
+    fast.close();
+    await tailer.stop();
   }
 });

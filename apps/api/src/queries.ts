@@ -165,14 +165,17 @@ export async function eventsPage(
   runId: string,
   after: number,
   limit: number,
+  before?: number,
 ): Promise<RunEventPage | null> {
   const run = await getOwnedRun(pool, ownerId, runId);
   if (!run) return null;
   const { rows } = await pool.query<EventRow>(
     `SELECT e.seq, e.type, e.payload, e.created_at AS "createdAt"
        FROM run_events e JOIN runs r ON r.id = e.run_id JOIN tasks t ON t.id = r.task_id
-      WHERE e.run_id = $1 AND e.seq > $2 AND t.owner_id = $4 ORDER BY e.seq LIMIT $3`,
-    [runId, after, limit, ownerId],
+      WHERE e.run_id = $1 AND e.seq > $2 AND t.owner_id = $4
+        AND ($5::bigint IS NULL OR e.seq < $5)
+      ORDER BY e.seq LIMIT $3`,
+    [runId, after, limit, ownerId, before ?? null],
   );
   const items = rows.map(
     ({ createdAt, ...event }): RunEvent => ({

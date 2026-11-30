@@ -41,7 +41,11 @@ export class StatusBus {
     if (this.stopped || this.client || this.reconnectTimer) return;
     const reconnecting = this.attempted;
     this.attempted = true;
-    const client = new pg.Client({ connectionString: this.databaseUrl });
+    const client = new pg.Client({
+      connectionString: this.databaseUrl,
+      connectionTimeoutMillis: 5000,
+      query_timeout: 5000,
+    });
     this.client = client;
     const reconnect = (err?: unknown) => {
       if (this.stopped || this.client !== client) return;
@@ -59,7 +63,9 @@ export class StatusBus {
     client.on("error", reconnect);
     client.on("end", reconnect);
     client.on("notification", ({ channel, payload }) => {
-      if (channel === "run_status" && payload) this.notify(payload);
+      if (this.client === client && !this.stopped && channel === "run_status" && payload) {
+        this.notify(payload);
+      }
     });
     try {
       await client.connect();
