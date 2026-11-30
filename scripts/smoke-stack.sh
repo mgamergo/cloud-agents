@@ -56,6 +56,13 @@ input_tokens=$(json_field inputTokens <<< "$run_json")
 printf 'PASS run reached FINALIZING with %s events, the expected diff, and %s input tokens\n' \
   "$event_count" "$input_tokens"
 
+# With an isolated gateway the bridge has no host address (Docker prints a missing one as "invalid IP"),
+# so a sandbox has no address on which to reach the host. The first subnet address goes to a container.
+sandbox_gateway=$(docker network inspect --format '{{range .IPAM.Config}}{{.Gateway}}{{end}}' \
+  cloud-agents_sandboxes) || fail 'could not inspect the sandbox bridge'
+[[ ! "$sandbox_gateway" =~ ^[0-9A-Fa-f.:]+$ ]] || fail "sandbox bridge has a host address ($sandbox_gateway)"
+printf 'PASS sandbox bridge has no host address\n'
+
 MSYS_NO_PATHCONV=1 docker run --rm --network cloud-agents_sandboxes --user 1000:1000 \
   --entrypoint bash cloud-agents/sandbox:dev -c "$(cat <<'PROBES'
 set -euo pipefail
