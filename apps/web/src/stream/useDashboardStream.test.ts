@@ -1,7 +1,7 @@
-import type { RunStatus, StatusChange, TaskList } from "@ca/contracts";
+import { type RunStatus, SSE_EVENTS, type StatusChange, type TaskList } from "@ca/contracts";
 import { InfiniteQueryObserver, onlineManager, QueryClient } from "@tanstack/react-query";
-import { expect, it } from "vitest";
-import { updateDashboardStatus } from "./useDashboardStream";
+import { expect, it, vi } from "vitest";
+import { subscribeDashboardStream, updateDashboardStatus } from "./useDashboardStream";
 
 const taskId = "7c697ef8-02cd-48ab-b46d-77203c640559";
 const runId = "b32a32c9-53fc-43d7-b742-33f98bb91c33";
@@ -197,5 +197,100 @@ it("keeps a failed pagination request visible after a duplicate status", async (
   } finally {
     unsubscribe();
     client.clear();
+  }
+});
+
+class DashboardEventSource extends EventTarget {
+  static readonly CONNECTING = 0;
+  static readonly CLOSED = 2;
+  static readonly instances: DashboardEventSource[] = [];
+  readyState = DashboardEventSource.CONNECTING;
+
+  constructor() {
+    super();
+    DashboardEventSource.instances.push(this);
+  }
+
+  close() {
+    this.readyState = DashboardEventSource.CLOSED;
+  }
+}
+
+function dashboardSource(index: number): DashboardEventSource {
+  const source = DashboardEventSource.instances[index];
+  if (!source) throw new Error(`missing dashboard stream at index ${index}`);
+  return source;
+}
+
+it("refetches a task that finished during a LISTEN outage on the same EventSource", async () => {
+  vi.stubGlobal("EventSource", DashboardEventSource);
+  const client = new QueryClient();
+  const refresh = vi.spyOn(client, "invalidateQueries");
+  const observer = new InfiniteQueryObserver(client, {
+    queryKey: ["tasks"],
+    staleTime: Infinity,
+    initialPageParam: null,
+    initialData: { pages: [firstPage("QUEUED")], pageParams: [null] },
+    queryFn: () => firstPage("SUCCEEDED"),
+    getNextPageParam: () => null,
+  });
+  const unsubscribe = observer.subscribe(() => {});
+  const stop = subscribeDashboardStream(client);
+
+  try {
+    expect(observer.getCurrentResult().data?.pages[0]?.items[0]?.latestRun.status).toBe("QUEUED");
+    dashboardSource(0).dispatchEvent(new MessageEvent(SSE_EVENTS.dashboardResync, { data: "{}" }));
+    expect(refresh).toHaveBeenCalledExactlyOnceWith({ queryKey: ["tasks"] });
+    await refresh.mock.results[0]?.value;
+    expect(observer.getCurrentResult().data?.pages[0]?.items[0]?.latestRun.status).toBe("SUCCEEDED");
+    expect(DashboardEventSource.instances).toHaveLength(1);
+  } finally {
+    stop();
+    unsubscribe();
+    client.clear();
+    DashboardEventSource.instances.length = 0;
+    vi.unstubAllGlobals();
+  }
+});
+
+it("backs off only after the dashboard source closes and cancels retries on cleanup", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("EventSource", DashboardEventSource);
+  vi.stubGlobal("fetch", async () => Response.json({ id: "dev:viewer", name: "Viewer" }));
+  const client = new QueryClient();
+  const stop = subscribeDashboardStream(client);
+
+  try {
+    const first = dashboardSource(0);
+    first.dispatchEvent(new Event("error"));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(DashboardEventSource.instances).toHaveLength(1);
+    expect(first.readyState).toBe(DashboardEventSource.CONNECTING);
+
+    first.close();
+    first.dispatchEvent(new Event("error"));
+    await vi.advanceTimersByTimeAsync(999);
+    expect(DashboardEventSource.instances).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    const second = dashboardSource(1);
+
+    second.close();
+    second.dispatchEvent(new Event("error"));
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(DashboardEventSource.instances).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1);
+    const third = dashboardSource(2);
+
+    third.close();
+    third.dispatchEvent(new Event("error"));
+    stop();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(DashboardEventSource.instances).toHaveLength(3);
+  } finally {
+    stop();
+    client.clear();
+    DashboardEventSource.instances.length = 0;
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
   }
 });

@@ -4,8 +4,9 @@ import type { InfiniteData, QueryClient } from "@tanstack/react-query";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { openDashboardStream } from "../api";
-import { checkStreamSession, eventData } from "./eventData";
+import { eventData } from "./eventData";
 import { resolveStatus } from "./reducer";
+import { subscribeEventSource } from "./subscribeEventSource";
 
 const tasksQuery = { queryKey: ["tasks"] };
 
@@ -18,11 +19,7 @@ function pendingPagination(queryClient: QueryClient) {
 
 function refreshDashboard(queryClient: QueryClient): Promise<void> {
   const pending = pendingPagination(queryClient);
-  if (pending)
-    return pending.then(
-      () => refreshDashboard(queryClient),
-      () => undefined,
-    );
+  if (pending) return pending.catch(() => undefined).then(() => refreshDashboard(queryClient));
   return queryClient.invalidateQueries(tasksQuery);
 }
 
@@ -73,23 +70,29 @@ export function updateDashboardStatus(
   return queryClient.invalidateQueries(tasksQuery);
 }
 
+export function subscribeDashboardStream(queryClient: QueryClient): () => void {
+  const refresh = () => void refreshDashboard(queryClient);
+  return subscribeEventSource({
+    queryClient,
+    open: openDashboardStream,
+    onOpen: refresh,
+    listen(source, isCurrent) {
+      source.addEventListener(SSE_EVENTS.dashboardResync, () => {
+        if (isCurrent()) refresh();
+      });
+      source.addEventListener(SSE_EVENTS.status, (event) => {
+        if (!isCurrent()) return;
+        const status = eventData(event, StatusChange);
+        if (status) void updateDashboardStatus(queryClient, status);
+      });
+    },
+  });
+}
+
 export function useDashboardStream(ready: boolean) {
   const queryClient = useQueryClient();
 
   useEffect(() => {
-    if (!ready) return;
-    const source = openDashboardStream();
-
-    source.addEventListener("open", () => {
-      // Reconnect snapshots omit runs that finished while disconnected.
-      void refreshDashboard(queryClient);
-    });
-    source.addEventListener(SSE_EVENTS.status, (event) => {
-      const status = eventData(event, StatusChange);
-      if (status) void updateDashboardStatus(queryClient, status);
-    });
-    source.addEventListener("error", () => void checkStreamSession(queryClient));
-
-    return () => source.close();
+    if (ready) return subscribeDashboardStream(queryClient);
   }, [queryClient, ready]);
 }

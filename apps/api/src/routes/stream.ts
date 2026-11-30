@@ -23,6 +23,7 @@ export function watchStatuses({
   bus,
   subscribe,
   snapshot,
+  resync,
   read,
   send,
   fail,
@@ -31,6 +32,7 @@ export function watchStatuses({
   bus: Pick<StatusBus, "onReconnect">;
   subscribe: (listener: StatusListener) => () => void;
   snapshot: () => Promise<StatusChange[]>;
+  resync?: () => void;
   read: (runId: string) => Promise<StatusChange | undefined>;
   send: (change: StatusChange) => void;
   fail: (err: unknown) => void;
@@ -71,6 +73,7 @@ export function watchStatuses({
     void publish();
   });
   const unsubscribeReconnect = bus.onReconnect(() => {
+    resync?.();
     needsSnapshot = true;
     void publish();
   });
@@ -276,6 +279,7 @@ export function registerStreamRoutes(app: FastifyInstance, { pool, tailer, bus }
       bus,
       subscribe: (listener) => bus.onOwner(ownerId, listener),
       snapshot,
+      resync: () => channel.send(SSE_EVENTS.dashboardResync, {}),
       read: (runId) => currentStatus(ownerId, runId),
       send: sendStatus,
       fail(err) {

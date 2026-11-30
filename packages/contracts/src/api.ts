@@ -108,6 +108,12 @@ export type RetryResult = z.infer<typeof RetryResult>;
 /**
  * Server-sent events. Per run (`GET /v1/runs/:id/stream`): `run-event` (id: seq, data: RunEvent), `status`
  * (data: StatusChange), `end` (data: {}; the run is terminal and the stream is drained). Dashboard
- * (`GET /v1/stream/runs`): `status` (data: StatusChange), a snapshot of active runs first, then changes.
+ * (`GET /v1/stream/runs`): `status` (data: StatusChange), a snapshot of active runs first, then changes,
+ * and `dashboard-resync` (data: {}; refetch tasks after the status listener reconnects).
  */
-export const SSE_EVENTS = { runEvent: "run-event", status: "status", end: "end" } as const;
+export const SSE_EVENTS = {
+  runEvent: "run-event",
+  status: "status",
+  end: "end",
+  dashboardResync: "dashboard-resync",
+} as const;

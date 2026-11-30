@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { ApiError, CreateTaskResult, type RunEvent, StatusChange } from "@ca/contracts";
+import { ApiError, CreateTaskResult, type RunEvent, SSE_EVENTS, StatusChange, TaskList } from "@ca/contracts";
 import { transition } from "@ca/db";
 import { startTestDb, type TestDb } from "@ca/db/testing";
 import {
@@ -373,7 +373,7 @@ it("dashboard: snapshot then changes", async () => {
   });
 });
 
-it("dashboard recovers a terminal status missed during a LISTEN outage", async () => {
+it("dashboard signals resync for runs created and finished during a LISTEN outage", async () => {
   const cookie = await login("Dashboard Reconnect");
   const { runId, taskId } = await createRun(cookie);
   const stream = await openStream(dashboardStream, { cookie });
@@ -396,7 +396,15 @@ it("dashboard recovers a terminal status missed during a LISTEN outage", async (
     expect(rows).toEqual([{ terminated: true }]);
     await expect.poll(() => reconnect.mock.calls.length, { timeout: 5000 }).toBe(1);
     await transition(db.pool, { runId, to: "FAILED" });
+    const missed = await createRun(cookie);
+    await transition(db.pool, { runId: missed.runId, to: "FAILED" });
     resume.resolve();
+    await stream.next(({ event }) => event === SSE_EVENTS.dashboardResync);
+    const response = await app.inject({ method: "GET", url: "/v1/tasks", headers: { cookie } });
+    expect(response.statusCode).toBe(200);
+    const task = TaskList.parse(response.json()).items.find(({ id }) => id === missed.taskId);
+    expect(task?.latestRun).toMatchObject({ id: missed.runId, status: "FAILED" });
+
     const failed = await stream.next(
       (event) => isOwnStatus(event) && StatusChange.parse(event.data).status === "FAILED",
     );
