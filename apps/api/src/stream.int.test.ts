@@ -373,6 +373,31 @@ it("dashboard: snapshot then changes", async () => {
   });
 });
 
+it("dashboard sends an untracked terminal run only once", async () => {
+  const cookie = await login("Duplicate");
+  const finished = await createRun(cookie);
+  await transition(db.pool, { runId: finished.runId, to: "FAILED" });
+  const marker = await createRun(cookie);
+  const stream = await openStream(dashboardStream, { cookie });
+  expect(StatusChange.parse((await stream.next(isStatus)).data).runId).toBe(marker.runId);
+
+  const change = { runId: finished.runId, taskId: finished.taskId, status: "FAILED" };
+  const notifyFinished = () =>
+    db.pool.query("SELECT pg_notify('run_status', $1)", [
+      JSON.stringify({ ...change, ownerId: "dev:duplicate" }),
+    ]);
+  const isFinished = (event: SseEvent) =>
+    isStatus(event) && StatusChange.parse(event.data).runId === finished.runId;
+
+  await notifyFinished();
+  expect(StatusChange.parse((await stream.next(isFinished)).data)).toEqual(change);
+  await notifyFinished();
+  await transition(db.pool, { runId: marker.runId, to: "FAILED" });
+  // The marker's frame follows the duplicate notification through LISTEN and the serialized reads.
+  await stream.next((event) => isStatus(event) && StatusChange.parse(event.data).runId === marker.runId);
+  expect(stream.events.filter(isFinished)).toHaveLength(1);
+});
+
 it("dashboard signals resync for runs created and finished during a LISTEN outage", async () => {
   const cookie = await login("Dashboard Reconnect");
   const { runId, taskId } = await createRun(cookie);

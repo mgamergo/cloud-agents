@@ -15,6 +15,7 @@ const RunParams = z.object({ id: z.uuid() });
 const StreamQuery = z.object({ after: z.coerce.number().int().nonnegative().default(0) });
 const IDLE_MS = 1500;
 const TERMINAL_WAIT_MS = 30_000;
+const DASHBOARD_TERMINAL_LIMIT = 10_000;
 
 type StreamDeps = { pool: Pool; tailer: RunTailer; bus: StatusBus };
 
@@ -250,15 +251,23 @@ export function registerStreamRoutes(app: FastifyInstance, { pool, tailer, bus }
 
   app.get("/v1/stream/runs", async (request, reply) => {
     const { id: ownerId } = authenticatedUser(request);
-    // Last status sent per active run. A snapshot and a queued notification can read the same state.
-    const activeRuns = new Map<string, RunStatus>();
+    const activeRuns = new Set<string>();
+    const sentStatuses = new Map<string, RunStatus>();
+    let terminalCount = 0;
     const channel = openChannel(reply, request);
 
     function sendStatus(change: StatusChange): void {
-      if (activeRuns.get(change.runId) === change.status) return;
-      if (isTerminal(change.status)) activeRuns.delete(change.runId);
-      else activeRuns.set(change.runId, change.status);
+      if (channel.closed || sentStatuses.get(change.runId) === change.status) return;
+      sentStatuses.set(change.runId, change.status);
+      if (isTerminal(change.status)) {
+        activeRuns.delete(change.runId);
+        terminalCount++;
+      } else {
+        activeRuns.add(change.runId);
+      }
       channel.send(SSE_EVENTS.status, change);
+      // Reconnect at the limit so a terminal status never has to be forgotten mid-stream.
+      if (terminalCount === DASHBOARD_TERMINAL_LIMIT) channel.close();
     }
 
     async function snapshot(): Promise<StatusChange[]> {
@@ -269,7 +278,7 @@ export function registerStreamRoutes(app: FastifyInstance, { pool, tailer, bus }
             WHERE t.owner_id = $1
               AND (r.status IN ('QUEUED','PROVISIONING','RUNNING','FINALIZING','CANCELLING')
                    OR r.id = ANY($2::uuid[]))`,
-        [ownerId, [...activeRuns.keys()]],
+        [ownerId, [...activeRuns]],
       );
       return rows;
     }
