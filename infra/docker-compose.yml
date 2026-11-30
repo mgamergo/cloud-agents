@@ -27,7 +27,7 @@ services:
     ports: ["127.0.0.1:5432:5432"]
     volumes: [pgdata:/var/lib/postgresql]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U agents"]
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "agents", "-d", "agents"]
       interval: 2s
       timeout: 3s
       retries: 30
@@ -166,7 +166,14 @@ services:
 networks:
   default: {}
   # Docker gives sandboxes no route out. Only the proxy and gateway are attached as services.
-  sandboxes: { name: cloud-agents_sandboxes, internal: true }
+  sandboxes:
+    name: cloud-agents_sandboxes
+    internal: true
+    driver_opts:
+      # Engine 28.0.0+ can leave the bridge without a host address.
+      # https://docs.docker.com/engine/release-notes/28/#2800
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
 
 volumes:
   pgdata: {}
