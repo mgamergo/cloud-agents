@@ -15,7 +15,8 @@ export function registerAuthRoutes(app: FastifyInstance, { sessionSecret, cookie
 
   app.post("/v1/auth/dev-login", async (request, reply) => {
     const { name } = DevLoginBody.parse(request.body);
-    const user: Me = { id: `dev:${name.toLowerCase().replace(/[^a-z0-9._-]/g, "-")}`, name };
+    // Case variants identify the same person. Encoding preserves distinct spaces and hyphens.
+    const user: Me = { id: `dev:${encodeURIComponent(name.toLowerCase())}`, name };
     const token = await signSession(sessionSecret, user);
     return reply.setCookie(SESSION_COOKIE, token, { ...cookieOptions, maxAge: SESSION_MAX_AGE }).send(user);
   });

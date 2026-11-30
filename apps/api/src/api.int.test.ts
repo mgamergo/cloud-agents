@@ -96,10 +96,10 @@ function expectError(
 }
 
 it("dev login sets a session and /v1/me returns the user", async () => {
-  const cookie = await login("Sample User!");
+  const cookie = await login("Sample User");
   const response = await app.inject({ url: "/v1/me", headers: { cookie } });
   expect(response.statusCode).toBe(200);
-  expect(Me.parse(response.json())).toEqual({ id: "dev:sample-user-", name: "Sample User!" });
+  expect(Me.parse(response.json())).toEqual({ id: "dev:sample%20user", name: "Sample User" });
   expectError(await app.inject({ url: "/v1/me" }), 401, "unauthorized");
 
   const [header, payload, signature] = cookie.split(".");
