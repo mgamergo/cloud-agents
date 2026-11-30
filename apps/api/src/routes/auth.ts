@@ -31,6 +31,7 @@ export function registerAuthRoutes(
   });
 
   app.get("/v1/me", { preHandler: requireUser(sessionSecret) }, async (request): Promise<Me> => {
-    return authenticatedUser(request);
+    const { id, name } = authenticatedUser(request);
+    return { id, name };
   });
 }

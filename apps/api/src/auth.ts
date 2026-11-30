@@ -4,6 +4,7 @@ import { sendError } from "./errors.ts";
 
 /** Identity exposed to authenticated routes. */
 export type User = { id: string; name: string };
+type SessionUser = User & { expiresAt: number };
 
 /** Cookie that carries the session JWT. */
 export const SESSION_COOKIE = "ca_session";
@@ -13,7 +14,7 @@ export const SESSION_MAX_AGE = 7 * 24 * 3600;
 
 declare module "fastify" {
   interface FastifyRequest {
-    user: User | null;
+    user: SessionUser | null;
   }
 }
 
@@ -31,15 +32,17 @@ export async function signSession(secret: string, user: User): Promise<string> {
 }
 
 /** Returns the identity from a valid, unexpired session. */
-export async function verifySession(secret: string, token: string | undefined): Promise<User | null> {
+export async function verifySession(secret: string, token: string | undefined): Promise<SessionUser | null> {
   if (!token) return null;
   try {
     const { payload } = await jwtVerify(token, encoder.encode(secret), {
       algorithms: ["HS256"],
       requiredClaims: ["sub", "name", "iat", "exp"],
     });
-    const { sub: id, name } = payload;
-    return typeof id === "string" && id.length > 0 && typeof name === "string" ? { id, name } : null;
+    const { sub: id, name, exp } = payload;
+    if (typeof id !== "string" || id.length === 0 || typeof name !== "string" || typeof exp !== "number")
+      return null;
+    return { id, name, expiresAt: exp * 1000 };
   } catch (err) {
     if (err instanceof errors.JOSEError) return null;
     throw err;
@@ -56,7 +59,7 @@ export function requireUser(secret: string): preHandlerAsyncHookHandler {
 }
 
 /** Reads the identity after the authentication hook has succeeded. */
-export function authenticatedUser(request: FastifyRequest): User {
+export function authenticatedUser(request: FastifyRequest): SessionUser {
   if (!request.user) throw new Error("authentication hook did not set a user");
   return request.user;
 }

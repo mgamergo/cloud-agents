@@ -13,13 +13,16 @@ import {
 } from "@ca/server-kit";
 import { startTestRedis, type TestRedis } from "@ca/server-kit/testing";
 import type { FastifyInstance } from "fastify";
+import { SignJWT } from "jose";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { buildApp } from "./app.ts";
+import { SESSION_COOKIE } from "./auth.ts";
 import { StatusBus } from "./live/status-bus.ts";
 import { RunTailer } from "./live/tailer.ts";
 
 type SseEvent = { id?: number; event: string; data: unknown };
 
+const sessionSecret = "s".repeat(40);
 const repo = { fullName: "acme/sample-repo", installationId: 42, defaultBranch: "main" };
 const controllers = new Set<AbortController>();
 let db: TestDb;
@@ -47,7 +50,7 @@ beforeAll(async () => {
     tailerRedis,
     blobs: new MemoryBlobStore(),
     log,
-    config: { sessionSecret: "s".repeat(40), cookieSecure: false, enableDevLogin: true, devRepos: [repo] },
+    config: { sessionSecret, cookieSecure: false, enableDevLogin: true, devRepos: [repo] },
   });
   baseUrl = await app.listen({ port: 0, host: "127.0.0.1" });
 });
@@ -371,6 +374,26 @@ it("dashboard: snapshot then changes", async () => {
     taskId: second.taskId,
     status: "CANCELLED",
   });
+});
+
+it("closes an open dashboard stream at JWT expiry and rejects reconnect", async () => {
+  const { runId } = await createRun(await login("Expiring"));
+  const expiresAt = Math.floor(Date.now() / 1000) + 5;
+  const token = await new SignJWT({ name: "Expiring" })
+    .setProtectedHeader({ alg: "HS256" })
+    .setSubject("dev:expiring")
+    .setIssuedAt()
+    .setExpirationTime(expiresAt)
+    .sign(new TextEncoder().encode(sessionSecret));
+  const cookie = `${SESSION_COOKIE}=${token}`;
+  const stream = await openStream(dashboardStream, { cookie });
+  expect(StatusChange.parse((await stream.next(isStatus)).data).runId).toBe(runId);
+  expect(stream.finished).toBe(false);
+  await expect.poll(() => stream.finished, { timeout: 7000 }).toBe(true);
+  expect(Date.now()).toBeGreaterThanOrEqual(expiresAt * 1000);
+
+  const response = await app.inject({ method: "GET", url: dashboardStream, headers: { cookie } });
+  expect(response.statusCode).toBe(401);
 });
 
 it("dashboard sends an untracked terminal run only once", async () => {

@@ -250,11 +250,13 @@ export function registerStreamRoutes(app: FastifyInstance, { pool, tailer, bus }
   });
 
   app.get("/v1/stream/runs", async (request, reply) => {
-    const { id: ownerId } = authenticatedUser(request);
+    const { id: ownerId, expiresAt } = authenticatedUser(request);
     const activeRuns = new Set<string>();
     const sentStatuses = new Map<string, RunStatus>();
     let terminalCount = 0;
     const channel = openChannel(reply, request);
+    const expiry = setTimeout(channel.close, Math.max(0, expiresAt - Date.now())).unref();
+    channel.onClose(() => clearTimeout(expiry));
 
     function sendStatus(change: StatusChange): void {
       if (channel.closed || sentStatuses.get(change.runId) === change.status) return;
