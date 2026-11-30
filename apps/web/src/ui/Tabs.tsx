@@ -7,12 +7,14 @@ export function Tabs<T extends string>({
   onChange,
   children,
   label,
+  keepMounted,
 }: {
   tabs: readonly { value: T; label: string; disabled?: boolean }[];
   value: T;
   onChange: (value: T) => void;
-  children: ReactNode;
+  children: (tab: T) => ReactNode;
   label: string;
+  keepMounted?: T;
 }) {
   const id = useId();
   const buttons = useRef(new Map<T, HTMLButtonElement>());
@@ -74,12 +76,14 @@ export function Tabs<T extends string>({
         <div
           key={tab.value}
           id={`${id}-panel-${tab.value}`}
+          className={tab.value === keepMounted ? "tab-panel-retained" : undefined}
           role="tabpanel"
           aria-labelledby={`${id}-${tab.value}`}
+          inert={tab.value !== value}
           hidden={tab.value !== value}
           tabIndex={tab.value === value ? 0 : -1}
         >
-          {tab.value === value && children}
+          {(tab.value === value || tab.value === keepMounted) && children(tab.value)}
         </div>
       ))}
     </>

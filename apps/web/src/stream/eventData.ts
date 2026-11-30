@@ -1,6 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 import type { z } from "zod";
-import { meQuery } from "../api";
+import { isApiStatus, meQuery } from "../api";
 
 export function eventData<T>(event: Event, schema: z.ZodType<T>) {
   if (!(event instanceof MessageEvent) || typeof event.data !== "string") return;
@@ -16,5 +16,8 @@ export function eventData<T>(event: Event, schema: z.ZodType<T>) {
 
 export function checkStreamSession(queryClient: QueryClient) {
   // EventSource hides the response status. Check the session without interfering with its reconnect.
-  void queryClient.fetchQuery({ ...meQuery, staleTime: 0 }).catch(() => undefined);
+  return queryClient.fetchQuery({ ...meQuery, staleTime: 0 }).then(
+    () => "valid" as const,
+    (error: unknown) => (isApiStatus(error, 401) ? "expired" : "unavailable"),
+  );
 }

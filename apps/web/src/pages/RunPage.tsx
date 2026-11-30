@@ -60,7 +60,7 @@ function RunDetail({ runId }: { runId: string }) {
 
   useEffect(() => {
     if (!stream.status && !stream.ended) return;
-    void queryClient.invalidateQueries({ queryKey: ["run", runId] }, { cancelRefetch: false });
+    void queryClient.invalidateQueries({ queryKey: ["run", runId] });
     if (stream.ended && taskId) {
       void queryClient.invalidateQueries({ queryKey: ["task", taskId] });
       void queryClient.invalidateQueries({ queryKey: ["tasks"] });
@@ -109,7 +109,10 @@ function RunDetail({ runId }: { runId: string }) {
             )}
             <div className="run-header">
               <div className="run-metrics">
-                <StatusPill status={status} />
+                <span role="status">
+                  <StatusPill status={status} />
+                </span>
+                {stream.reconnecting && <span className="text-sm text-muted">Reconnecting…</span>}
                 <Elapsed run={run} status={status} />
                 {usage && (
                   <span title={`${formatTokens(usage.cacheReadTokens)} cache read tokens`}>
@@ -154,7 +157,7 @@ function RunDetail({ runId }: { runId: string }) {
               <p role="alert">{requestMessage(cancel.error, "Could not cancel the run. Try again.")}</p>
             )}
           </header>
-          <section className="grid min-w-0 gap-4" aria-label="Run output">
+          <section className="relative grid min-w-0 gap-4" aria-label="Run output">
             <Tabs<RunTab>
               label="Run output"
               tabs={[
@@ -163,17 +166,20 @@ function RunDetail({ runId }: { runId: string }) {
               ]}
               value={activeTab}
               onChange={setTab}
+              keepMounted="transcript"
             >
-              {activeTab === "transcript" ? (
-                <Transcript
-                  items={stream.items}
-                  drafts={stream.drafts}
-                  status={status}
-                  ended={stream.ended}
-                />
-              ) : (
-                <DiffView runId={runId} status={status} />
-              )}
+              {(panel) =>
+                panel === "transcript" ? (
+                  <Transcript
+                    items={stream.items}
+                    drafts={stream.drafts}
+                    status={status}
+                    ended={stream.ended}
+                  />
+                ) : (
+                  <DiffView runId={runId} status={status} />
+                )
+              }
             </Tabs>
           </section>
         </>

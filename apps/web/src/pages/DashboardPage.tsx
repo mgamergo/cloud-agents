@@ -2,7 +2,7 @@ import type { Me, RunStatus, TaskView } from "@ca/contracts";
 import { isTerminal } from "@ca/contracts";
 import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import type { ComponentProps } from "react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate, useOutletContext } from "react-router";
 import { getTasks, logout, requestMessage } from "../api";
 import { formatCost, formatDuration, relativeTime } from "../format";
@@ -30,12 +30,11 @@ function matches(filter: Filter, status: RunStatus) {
   }
 }
 
-function TaskRow({ task }: { task: TaskView }) {
+function TaskRow({ task, now }: { task: TaskView; now: number }) {
   const run = task.latestRun;
   const started = run.startedAt;
-  const duration = started
-    ? (run.finishedAt ? Date.parse(run.finishedAt) : Date.now()) - Date.parse(started)
-    : null;
+  const end = run.finishedAt ? Date.parse(run.finishedAt) : isTerminal(run.status) ? null : now;
+  const duration = started && end !== null ? end - Date.parse(started) : null;
   const firstLine = task.prompt.split(/\r?\n/, 1)[0];
   return (
     <li>
@@ -64,6 +63,7 @@ export function DashboardPage() {
   const [filter, setFilter] = useState<Filter>("All");
   const [sheetOpen, setSheetOpen] = useState(false);
   const [draft, setDraft] = useState<ComponentProps<typeof NewTaskSheet>["draft"]>(null);
+  const [now, setNow] = useState(Date.now);
   const tasks = useInfiniteQuery({
     queryKey: ["tasks"],
     initialPageParam: null,
@@ -88,6 +88,14 @@ export function DashboardPage() {
 
   const loadedTasks = tasks.data?.pages.flatMap((page) => page.items) ?? [];
   const visibleTasks = loadedTasks.filter((task) => matches(filter, task.latestRun.status));
+  const ticking = visibleTasks.some((task) => !isTerminal(task.latestRun.status));
+  useEffect(() => {
+    if (!ticking) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [ticking]);
+
   const newTask = (
     <Button variant="primary" onClick={openSheet}>
       New task
@@ -157,15 +165,20 @@ export function DashboardPage() {
         {visibleTasks.length > 0 && (
           <ul className="panel task-list" aria-label="Tasks">
             {visibleTasks.map((task) => (
-              <TaskRow task={task} key={task.id} />
+              <TaskRow task={task} now={now} key={task.id} />
             ))}
           </ul>
         )}
         {tasks.hasNextPage && !tasks.isFetchNextPageError && (
           <Button
             className="self-start"
-            onClick={() => void tasks.fetchNextPage()}
+            onClick={() => {
+              if (queryClient.isFetching({ queryKey: ["tasks"], exact: true }) === 0) {
+                void tasks.fetchNextPage({ cancelRefetch: false });
+              }
+            }}
             loading={tasks.isFetchingNextPage}
+            disabled={tasks.isFetching}
           >
             {tasks.isFetchingNextPage ? "Loading more…" : "Load more"}
           </Button>

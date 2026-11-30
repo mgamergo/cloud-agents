@@ -8,11 +8,13 @@ import { Field } from "../ui/Field";
 
 export function LoginPage() {
   const [name, setName] = useState("");
+  const [validationError, setValidationError] = useState<string>();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const login = useMutation({
     mutationFn: devLogin,
     onSuccess: (me) => {
+      queryClient.clear();
       queryClient.setQueryData(meQuery.queryKey, me);
       void navigate("/", { replace: true });
     },
@@ -26,21 +28,34 @@ export function LoginPage() {
           className="grid gap-6"
           onSubmit={(event) => {
             event.preventDefault();
-            if (!login.isPending && DevLoginBody.safeParse({ name }).success) login.mutate(name);
+            if (login.isPending) return;
+            const input = DevLoginBody.safeParse({ name });
+            if (!input.success) {
+              setValidationError("Use letters, digits, spaces, periods, hyphens or underscores.");
+              return;
+            }
+            login.mutate(input.data.name);
           }}
         >
           <Field
             id="display-name"
             label="Display name"
             hint="This development sign-in only asks for a display name."
+            error={validationError}
           >
             <input
               id="display-name"
               name="name"
               autoComplete="name"
-              aria-describedby="display-name-hint"
+              aria-describedby={
+                validationError ? "display-name-hint display-name-error" : "display-name-hint"
+              }
+              aria-invalid={Boolean(validationError)}
               value={name}
-              onChange={(event) => setName(event.target.value)}
+              onChange={(event) => {
+                setName(event.target.value);
+                setValidationError(undefined);
+              }}
               required
               maxLength={64}
             />

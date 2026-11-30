@@ -90,5 +90,6 @@ export const cancelRun = (id: string) => apiFetch(`${runPath(id)}/cancel`, Cance
 export const getDiff = (id: string, signal?: AbortSignal) =>
   apiFetch(`${runPath(id)}/diff`, diffText, { signal });
 
-export const openRunStream = (id: string) => new EventSource(`${runPath(id)}/stream`);
+export const openRunStream = (id: string, after?: number) =>
+  new EventSource(`${runPath(id)}/stream${after === undefined ? "" : `?after=${after}`}`);
 export const openDashboardStream = () => new EventSource("/v1/stream/runs");

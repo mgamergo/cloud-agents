@@ -168,6 +168,8 @@
 .tab { padding: 8px 12px; color: var(--muted); border-bottom: 2px solid transparent; }
 .tab[aria-selected="true"] { border-color: var(--ink); color: var(--ink); font-weight: 600; }
 .tab:hover:not(:disabled) { color: var(--ink); }
+/* Preserve the virtualizer's viewport and measurements while its tab is hidden. */
+.tab-panel-retained[hidden] { display: block; position: absolute; inset-inline: 0; top: 0; visibility: hidden; }
 
 .transcript-scroll { height: clamp(320px, 62vh, 800px); overflow: auto; border-radius: 9px; overflow-anchor: none; }
 .timeline { position: relative; min-height: 48px; }
