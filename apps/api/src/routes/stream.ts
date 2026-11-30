@@ -1,4 +1,4 @@
-import type { RunEvent, StatusChange } from "@ca/contracts";
+import type { RunEvent, RunStatus, StatusChange } from "@ca/contracts";
 import { isTerminal, SSE_EVENTS } from "@ca/contracts";
 import type { Pool } from "@ca/db";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
@@ -247,12 +247,14 @@ export function registerStreamRoutes(app: FastifyInstance, { pool, tailer, bus }
 
   app.get("/v1/stream/runs", async (request, reply) => {
     const { id: ownerId } = authenticatedUser(request);
-    const activeRuns = new Set<string>();
+    // Last status sent per active run. A snapshot and a queued notification can read the same state.
+    const activeRuns = new Map<string, RunStatus>();
     const channel = openChannel(reply, request);
 
     function sendStatus(change: StatusChange): void {
+      if (activeRuns.get(change.runId) === change.status) return;
       if (isTerminal(change.status)) activeRuns.delete(change.runId);
-      else activeRuns.add(change.runId);
+      else activeRuns.set(change.runId, change.status);
       channel.send(SSE_EVENTS.status, change);
     }
 
@@ -264,7 +266,7 @@ export function registerStreamRoutes(app: FastifyInstance, { pool, tailer, bus }
             WHERE t.owner_id = $1
               AND (r.status IN ('QUEUED','PROVISIONING','RUNNING','FINALIZING','CANCELLING')
                    OR r.id = ANY($2::uuid[]))`,
-        [ownerId, [...activeRuns]],
+        [ownerId, [...activeRuns.keys()]],
       );
       return rows;
     }

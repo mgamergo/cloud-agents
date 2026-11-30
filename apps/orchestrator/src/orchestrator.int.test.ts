@@ -272,6 +272,8 @@ it("a late create for a run that is no longer ours is left alone", async () => {
   const { orch, provider } = setup(new FakeProvider({ createDelayMs: 300 }));
   const { runId } = await seedRun(db.pool);
   await orch.claimOnce();
+  // Lose the lease only once the create is in flight, or the pre-create lease check skips it.
+  await expect.poll(() => provider.calls).toContainEqual({ op: "create", arg: runId });
   await db.pool.query("UPDATE runs SET worker_id = 'someone-else' WHERE id = $1", [runId]);
   await orch.idle();
 
