@@ -47,6 +47,8 @@ it.each(["connect", "LISTEN"])("closes and retries the status listener after a %
       connectionString: "postgres://unused",
       connectionTimeoutMillis: 5000,
       query_timeout: 5000,
+      keepAlive: true,
+      keepAliveInitialDelayMillis: 10_000,
     });
     expect(end).toHaveBeenCalledTimes(1);
     expect(reconnected).not.toHaveBeenCalled();

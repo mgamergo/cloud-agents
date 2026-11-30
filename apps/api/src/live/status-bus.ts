@@ -45,6 +45,8 @@ export class StatusBus {
       connectionString: this.databaseUrl,
       connectionTimeoutMillis: 5000,
       query_timeout: 5000,
+      keepAlive: true,
+      keepAliveInitialDelayMillis: 10_000,
     });
     this.client = client;
     const reconnect = (err?: unknown) => {
