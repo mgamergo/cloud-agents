@@ -43,7 +43,7 @@ async function forwardCgiOutput(stdout: Readable, res: ServerResponse): Promise<
 export async function runGitHttpBackend(
   req: IncomingMessage,
   res: ServerResponse,
-  { projectRoot, pathInfo }: { projectRoot: string; pathInfo: string },
+  { projectRoot, pathInfo, allowPush }: { projectRoot: string; pathInfo: string; allowPush: boolean },
 ): Promise<void> {
   const queryStart = req.url?.indexOf("?") ?? -1;
   const child = spawn("git", ["http-backend"], {
@@ -56,11 +56,11 @@ export async function runGitHttpBackend(
       QUERY_STRING: queryStart < 0 ? "" : req.url?.slice(queryStart + 1),
       REQUEST_METHOD: req.method,
       CONTENT_TYPE: req.headers["content-type"] ?? "",
-      REMOTE_USER: "mock",
+      ...(allowPush ? { REMOTE_USER: "mock" } : {}),
       REMOTE_ADDR: "127.0.0.1",
       GIT_CONFIG_COUNT: "1",
       GIT_CONFIG_KEY_0: "http.receivepack",
-      GIT_CONFIG_VALUE_0: "true",
+      GIT_CONFIG_VALUE_0: allowPush ? "true" : "false",
       ...(req.headers["content-encoding"] === "gzip" ? { HTTP_CONTENT_ENCODING: "gzip" } : {}),
     },
   });
