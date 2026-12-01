@@ -28,6 +28,10 @@ export type OrchestratorConfig = {
   stallMinutes: number;
   provisionMinutes: number;
   selfFenceMs: number;
+  reapMs: number;
+  orphanGraceMs: number;
+  finalizingMinutes: number;
+  maxFinalizers: number;
 };
 
 function positiveInt(fallback: number) {
@@ -59,6 +63,10 @@ export function configFromEnv(env?: NodeJS.ProcessEnv): OrchestratorConfig {
       STALL_MINUTES: positiveInt(10),
       PROVISION_MINUTES: positiveInt(2),
       SELF_FENCE_MS: positiveInt(20000),
+      REAP_MS: positiveInt(30_000),
+      ORPHAN_GRACE_MS: positiveInt(120_000),
+      FINALIZING_MINUTES: positiveInt(5),
+      MAX_FINALIZERS: positiveInt(2),
     },
     env,
   );
@@ -97,5 +105,9 @@ export function configFromEnv(env?: NodeJS.ProcessEnv): OrchestratorConfig {
     stallMinutes: values.STALL_MINUTES,
     provisionMinutes: values.PROVISION_MINUTES,
     selfFenceMs: values.SELF_FENCE_MS,
+    reapMs: values.REAP_MS,
+    orphanGraceMs: values.ORPHAN_GRACE_MS,
+    finalizingMinutes: values.FINALIZING_MINUTES,
+    maxFinalizers: values.MAX_FINALIZERS,
   };
 }

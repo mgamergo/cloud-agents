@@ -34,9 +34,10 @@ it("renews only runs this worker still owns", async () => {
   const owned = await seedClaimedRun("renew-owner");
   const stolen = await seedClaimedRun("renew-owner");
   await db.pool.query("UPDATE runs SET worker_id = 'w2' WHERE id = $1", [stolen]);
-  await db.pool.query("UPDATE runs SET lease_expires_at = now() WHERE id = ANY($1::uuid[])", [
-    [owned, stolen],
-  ]);
+  await db.pool.query(
+    "UPDATE runs SET lease_expires_at = now() + interval '1 second' WHERE id = ANY($1::uuid[])",
+    [[owned, stolen]],
+  );
 
   expect(await renewLeases(db.pool, "w1", [owned, stolen], 30)).toEqual([
     { id: owned, status: "PROVISIONING", sandboxId: null },
@@ -58,6 +59,16 @@ it("renews only runs this worker still owns", async () => {
       { id: stolen, renewed: false },
     ]),
   );
+});
+
+it("cannot renew, save or release after the lease expired, before another worker takes it", async () => {
+  const runId = await seedClaimedRun("expired-owner");
+  await db.pool.query("UPDATE runs SET lease_expires_at = now() - interval '1 second' WHERE id = $1", [
+    runId,
+  ]);
+  expect(await renewLeases(db.pool, "w1", [runId], 30)).toEqual([]);
+  expect(await saveSandboxId(db.pool, runId, "w1", "stale-sandbox")).toBeNull();
+  expect(await releaseLeases(db.pool, "w1", [runId])).toBe(0);
 });
 
 it("does not renew finished runs", async () => {

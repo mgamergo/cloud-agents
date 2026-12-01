@@ -7,10 +7,12 @@ export const MAX_DIFF_BYTES = 5 * 1024 * 1024;
 
 export class WorkspaceError extends Error {
   readonly cancelled: boolean;
+  readonly retryable: boolean;
 
-  constructor(message: string, cancelled = false) {
+  constructor(message: string, cancelled = false, retryable = false) {
     super(message);
     this.cancelled = cancelled;
+    this.retryable = retryable;
   }
 }
 
@@ -37,7 +39,15 @@ async function git(
     const stderr =
       err instanceof Error && "stderr" in err && typeof err.stderr === "string" ? err.stderr : "";
     const message = err instanceof Error ? err.message : String(err);
-    throw new WorkspaceError(`git ${args[0]} failed: ${(stderr || message).trim()}`);
+    const details = (stderr || message).trim();
+    const safe = extra.header ? details.replaceAll(extra.header, "[redacted]") : details;
+    const retryable =
+      args[0] === "clone" &&
+      (/returned error: (408|425|429|5[0-9]{2})\b/i.test(stderr) ||
+        /could not resolve host|failed to connect|connection reset|connection refused|early EOF|operation timed out|empty reply from server|remote end hung up unexpectedly/i.test(
+          stderr,
+        ));
+    throw new WorkspaceError(`git ${args[0]} failed: ${safe}`, false, retryable);
   }
 }
 

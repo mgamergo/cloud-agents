@@ -5,7 +5,13 @@ const base = { RUN_TOKEN_SECRET: "s".repeat(32) };
 
 describe("configFromEnv", () => {
   it("accepts the defaults", () => {
-    expect(configFromEnv(base).leaseSeconds).toBe(30);
+    expect(configFromEnv(base)).toMatchObject({
+      leaseSeconds: 30,
+      reapMs: 30_000,
+      orphanGraceMs: 120_000,
+      finalizingMinutes: 5,
+      maxFinalizers: 2,
+    });
   });
 
   it("rejects a self-fence window that outlives the lease, or a heartbeat that cannot keep up", () => {

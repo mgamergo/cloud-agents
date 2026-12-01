@@ -190,5 +190,15 @@ export function classifyModelError(err: unknown): AgentError {
     }
     return new AgentError("agent_error", `model API error ${err.status ?? ""}: ${err.message}`);
   }
-  return new AgentError("agent_error", `model call failed: ${(err as Error).message}`);
+  const failure = err instanceof Error ? err.message : String(err);
+  // A proxy crash after the response headers is surfaced as an SDK error wrapping the socket failure.
+  for (let cause: unknown = err; cause instanceof Error; cause = cause.cause) {
+    if (
+      "code" in cause &&
+      ["UND_ERR_SOCKET", "ECONNRESET", "ETIMEDOUT"].some((code) => code === cause.code)
+    ) {
+      return new AgentError("model_unavailable", `model stream interrupted: ${failure}`);
+    }
+  }
+  return new AgentError("agent_error", `model call failed: ${failure}`);
 }

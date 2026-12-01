@@ -38,11 +38,22 @@ describe("failRun", () => {
     const retryRunId = result.retryRunId;
     if (!retryRunId) throw new Error("expected a retry");
     expect(await getRun(db.pool, retryRunId)).toMatchObject({ taskId, attempt: 2, status: "QUEUED" });
-    const { rows } = await db.pool.query<{ later: boolean }>(
-      "SELECT available_at > now() + interval '25 seconds' AS later FROM runs WHERE id = $1",
-      [retryRunId],
-    );
-    expect(rows[0]?.later).toBe(true);
+    const next = await getRun(db.pool, retryRunId);
+    if (!next || !result.run?.finishedAt) throw new Error("retry is missing its schedule");
+    const wait = next.availableAt.getTime() - result.run.finishedAt.getTime();
+    expect(wait).toBeGreaterThanOrEqual(30_000);
+    expect(wait).toBeLessThan(41_000);
+
+    await transition(db.pool, { runId: next.id, to: "PROVISIONING" });
+    const secondFailure = await failRun(db.pool, { runId: next.id, code: "sandbox_lost", message: "gone" });
+    if (!secondFailure.retryRunId || !secondFailure.run?.finishedAt)
+      throw new Error("expected a third attempt");
+    const third = await getRun(db.pool, secondFailure.retryRunId);
+    if (!third) throw new Error("third attempt is missing");
+    expect(third.attempt).toBe(3);
+    const secondWait = third.availableAt.getTime() - secondFailure.run.finishedAt.getTime();
+    expect(secondWait).toBeGreaterThanOrEqual(60_000);
+    expect(secondWait).toBeLessThan(71_000);
   });
 
   it("does not queue a retry after the last attempt", async () => {
@@ -54,7 +65,8 @@ describe("failRun", () => {
       MAX_ATTEMPTS,
     ]);
     const result = await failRun(db.pool, { runId, code: "sandbox_lost", message: "gone" });
-    expect(result.run?.status).toBe("FAILED");
+    expect(result.run).toMatchObject({ status: "FAILED", errorCode: "retry_exhausted" });
+    expect(result.run?.errorMessage).toContain("sandbox_lost");
     expect(result.retryRunId).toBeNull();
   });
 

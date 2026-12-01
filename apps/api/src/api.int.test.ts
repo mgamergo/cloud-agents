@@ -205,7 +205,7 @@ it("never shows another user's tasks or runs", async () => {
   expect(TaskList.parse(list.json())).toEqual({ items: [], nextCursor: null });
 });
 
-it("cancel a queued run ends it immediately; cancel a running run asks for cancellation", async () => {
+it("cancel is idempotent for queued, provisioning and running runs and refuses finalization", async () => {
   const cookie = await login("Cancellation");
   const headers = { cookie };
   const cancel = (runId: string) => app.inject({ method: "POST", url: `/v1/runs/${runId}/cancel`, headers });
@@ -219,7 +219,7 @@ it("cancel a queued run ends it immediately; cancel a running run asks for cance
   const run = RunView.parse(runResponse.json());
   expect(run.status).toBe("CANCELLED");
   expect(z.iso.datetime().safeParse(run.finishedAt).success).toBe(true);
-  expectError(await cancel(queued.runId), 409, "conflict");
+  expect((await cancel(queued.runId)).json()).toEqual({ status: "CANCELLED" });
 
   const provisioning = await createTask(cookie);
   await transition(db.pool, { runId: provisioning.runId, to: "PROVISIONING", set: { workerId: "w" } });
@@ -227,11 +227,22 @@ it("cancel a queued run ends it immediately; cancel a running run asks for cance
   expect(cancelling.statusCode).toBe(202);
   expect(CancelResult.parse(cancelling.json()).status).toBe("CANCELLING");
 
+  const repeated = await cancel(provisioning.runId);
+  expect(repeated.statusCode).toBe(202);
+  expect(repeated.json()).toEqual({ status: "CANCELLING" });
+
+  const running = await createTask(cookie);
+  await transition(db.pool, { runId: running.runId, to: "PROVISIONING" });
+  await transition(db.pool, { runId: running.runId, to: "RUNNING" });
+  expect((await cancel(running.runId)).json()).toEqual({ status: "CANCELLING" });
+
   const { runId } = await createTask(cookie);
   await transition(db.pool, { runId, to: "PROVISIONING", set: { workerId: "w" } });
   await transition(db.pool, { runId, to: "RUNNING" });
   await transition(db.pool, { runId, to: "FINALIZING" });
   expect(expectError(await cancel(runId), 409, "conflict")).toBe("run is FINALIZING");
+  await transition(db.pool, { runId, to: "SUCCEEDED" });
+  expectError(await cancel(runId), 409, "conflict");
 });
 
 it("retry needs a finished latest attempt", async () => {

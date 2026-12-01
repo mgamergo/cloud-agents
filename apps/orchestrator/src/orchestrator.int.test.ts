@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { failRun, getRun, transition } from "@ca/db";
+import { failRun, getRun, releaseLeases, transition } from "@ca/db";
 import type { TestDb } from "@ca/db/testing";
 import { seedRun, startTestDb } from "@ca/db/testing";
 import { FakeProvider } from "@ca/sandbox-provider";
@@ -19,7 +19,7 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
-  await db.pool.query("UPDATE runs SET status = 'CANCELLED', finished_at = now() WHERE status = 'QUEUED'");
+  await db.pool.query("TRUNCATE tasks, runs, run_events");
 });
 
 function setup(provider = new FakeProvider(), overrides: Partial<OrchestratorConfig> = {}) {
@@ -39,6 +39,10 @@ function setup(provider = new FakeProvider(), overrides: Partial<OrchestratorCon
     stallMinutes: 10,
     provisionMinutes: 2,
     selfFenceMs: 20000,
+    reapMs: 30_000,
+    orphanGraceMs: 120_000,
+    finalizingMinutes: 5,
+    maxFinalizers: 2,
     ...overrides,
   };
   const log = createLogger("test");
@@ -240,8 +244,10 @@ it("a cancel that lands while the sandbox is being created", async () => {
   const { orch, provider } = setup(new FakeProvider({ createDelayMs: 300 }));
   const { runId } = await seedRun(db.pool);
   await orch.claimOnce();
+  await expect.poll(() => provider.calls).toContainEqual({ op: "create", arg: runId });
   await transition(db.pool, { runId, to: "CANCELLING" });
   await orch.reconcile(runId);
+  expect(await getRun(db.pool, runId)).toMatchObject({ status: "CANCELLING" });
   await orch.idle();
 
   expect(await getRun(db.pool, runId)).toMatchObject({ status: "CANCELLED" });
@@ -280,4 +286,135 @@ it("a late create for a run that is no longer ours is left alone", async () => {
   expect(provider.byRunId(runId)).toBeDefined();
   expect(provider.calls).not.toContainEqual({ op: "destroy", arg: `fake-${runId}` });
   expect(orch.ownedRunIds).not.toContain(runId);
+});
+
+it.each(["RUNNING", "PROVISIONING"] as const)(
+  "recovers a %s run when the owner stops and the sandbox is alive",
+  async (status) => {
+    const first = setup();
+    const next = setup(first.provider);
+    const { runId, taskId } = await seedRun(db.pool);
+    await first.orch.claimOnce();
+    await first.orch.idle();
+    if (status === "RUNNING") {
+      await transition(db.pool, { runId, to: "RUNNING" });
+      // The sandbox said hello before the old worker saved its ID.
+      await db.pool.query("UPDATE runs SET sandbox_id = NULL WHERE id = $1", [runId]);
+    }
+    await first.orch.stop();
+    await next.orch.claimOnce();
+    await next.orch.idle();
+    const run = await getRun(db.pool, runId);
+    expect(run?.workerId).toBe(next.config.workerId);
+    if (status === "RUNNING") {
+      expect(run).toMatchObject({ status, sandboxId: `fake-${runId}` });
+      expect(next.provider.byRunId(runId)?.status).toBe("running");
+    } else {
+      expect(run).toMatchObject({ status: "FAILED", errorCode: "lost_worker" });
+      expect(await hasQueuedRetry(taskId)).toBe(true);
+      expect(next.provider.byRunId(runId)).toBeUndefined();
+    }
+    expect(next.provider.calls.filter(({ op }) => op === "create")).toHaveLength(1);
+    await next.orch.stop();
+  },
+);
+
+it.each(["RUNNING", "PROVISIONING"] as const)(
+  "retries an expired %s run with a lost sandbox",
+  async (status) => {
+    const first = setup();
+    const next = setup(first.provider);
+    const { runId, taskId } = await seedRun(db.pool);
+    await first.orch.claimOnce();
+    await first.orch.idle();
+    if (status === "RUNNING") await transition(db.pool, { runId, to: "RUNNING" });
+    first.provider.setStatus(`fake-${runId}`, "exited");
+    await releaseLeases(db.pool, first.config.workerId, [runId]);
+
+    await next.orch.claimOnce();
+    await next.orch.idle();
+    expect(await getRun(db.pool, runId)).toMatchObject({
+      workerId: next.config.workerId,
+      status: "FAILED",
+      errorCode: "sandbox_lost",
+    });
+    expect(next.provider.byRunId(runId)).toBeUndefined();
+    expect(await hasQueuedRetry(taskId)).toBe(true);
+  },
+);
+
+it("detects an exited RUNNING sandbox while the original worker is still alive", async () => {
+  const { orch, provider } = setup();
+  const { runId, taskId } = await seedRun(db.pool);
+  await orch.claimOnce();
+  await orch.idle();
+  await transition(db.pool, { runId, to: "RUNNING" });
+  provider.setStatus(`fake-${runId}`, "exited");
+
+  await orch.heartbeatOnce();
+  await orch.idle();
+  expect(await getRun(db.pool, runId)).toMatchObject({ status: "FAILED", errorCode: "sandbox_lost" });
+  expect(await hasQueuedRetry(taskId)).toBe(true);
+});
+
+it("adopts CANCELLING and waits for a failed destroy to succeed before writing CANCELLED", async () => {
+  class FailOnceProvider extends FakeProvider {
+    private fail = true;
+    override async destroy(id: string): Promise<void> {
+      if (this.fail) {
+        this.fail = false;
+        throw new Error("provider unavailable");
+      }
+      return super.destroy(id);
+    }
+  }
+  const first = setup(new FailOnceProvider());
+  const next = setup(first.provider);
+  const { runId } = await seedRun(db.pool);
+  await first.orch.claimOnce();
+  await first.orch.idle();
+  await transition(db.pool, { runId, to: "RUNNING" });
+  await transition(db.pool, { runId, to: "CANCELLING" });
+  await releaseLeases(db.pool, first.config.workerId, [runId]);
+  await db.pool.query("UPDATE runs SET sandbox_id = NULL WHERE id = $1", [runId]);
+
+  await next.orch.claimOnce();
+  await next.orch.idle();
+  expect(await getRun(db.pool, runId)).toMatchObject({
+    workerId: next.config.workerId,
+    status: "CANCELLING",
+  });
+  expect(next.provider.byRunId(runId)).toBeDefined();
+
+  await next.orch.heartbeatOnce();
+  await next.orch.idle();
+  expect(await getRun(db.pool, runId)).toMatchObject({ status: "CANCELLED" });
+  expect(next.provider.byRunId(runId)).toBeUndefined();
+});
+
+it("reaps expired orphan and terminal sandboxes while preserving young and active ones", async () => {
+  const { orch, provider, config } = setup();
+  const createLabeled = async (runId: string) => {
+    await provider.create({ ...config.sandbox, runId, labels: {}, env: {} });
+    const sandbox = provider.byRunId(runId);
+    if (!sandbox) throw new Error("missing fake sandbox");
+    return sandbox;
+  };
+  const orphan = await createLabeled(crypto.randomUUID());
+  orphan.createdAt = new Date(0);
+  const young = await createLabeled(crypto.randomUUID());
+  const active = await seedRun(db.pool);
+  const activeBox = await createLabeled(active.runId);
+  activeBox.createdAt = new Date(0);
+  await transition(db.pool, { runId: active.runId, to: "PROVISIONING" });
+  const terminal = await seedRun(db.pool);
+  const terminalBox = await createLabeled(terminal.runId);
+  terminalBox.createdAt = new Date(0);
+  await transition(db.pool, { runId: terminal.runId, to: "CANCELLED" });
+
+  await orch.reapOnce();
+  expect((await provider.list()).map(({ sandboxId }) => sandboxId)).toEqual([
+    young.sandboxId,
+    activeBox.sandboxId,
+  ]);
 });

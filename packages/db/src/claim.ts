@@ -38,7 +38,7 @@ export async function claimNext(pool: Pool, opts: ClaimOptions): Promise<ClaimRe
     await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [candidate.ownerId]);
     const { rows: counts } = await tx.query<{ n: number }>(
       `SELECT count(*)::int AS n FROM runs r JOIN tasks t ON t.id = r.task_id
-        WHERE t.owner_id = $1 AND r.status IN ('PROVISIONING','RUNNING','FINALIZING','CANCELLING')`,
+        WHERE t.owner_id = $1 AND r.status IN ('PROVISIONING','RUNNING','CANCELLING')`,
       [candidate.ownerId],
     );
     const count = counts[0];

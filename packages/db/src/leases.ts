@@ -16,7 +16,7 @@ export async function renewLeases(
     `UPDATE runs SET lease_expires_at = clock_timestamp() + make_interval(secs => $3)
       WHERE id = ANY($2::uuid[]) AND worker_id = $1
         AND status IN ('PROVISIONING','RUNNING','FINALIZING','CANCELLING')
-        AND (status <> 'FINALIZING' OR lease_expires_at > clock_timestamp())
+        AND lease_expires_at > clock_timestamp()
      RETURNING id, status, sandbox_id AS "sandboxId"`,
     [workerId, runIds, leaseSeconds],
   );
@@ -51,7 +51,7 @@ export async function saveSandboxId(
 ): Promise<RunStatus | null> {
   const { rows } = await q.query<{ status: RunStatus }>(
     `UPDATE runs SET sandbox_id = $3
-      WHERE id = $1 AND worker_id = $2 AND status IN ('PROVISIONING','RUNNING','FINALIZING','CANCELLING')
+      WHERE id = $1 AND worker_id = $2 AND lease_expires_at > clock_timestamp() AND status IN ('PROVISIONING','RUNNING','FINALIZING','CANCELLING')
      RETURNING status`,
     [runId, workerId, sandboxId],
   );
@@ -62,8 +62,8 @@ export async function saveSandboxId(
 export async function releaseLeases(q: Queryable, workerId: string, runIds: string[]): Promise<number> {
   if (runIds.length === 0) return 0;
   const { rowCount } = await q.query(
-    `UPDATE runs SET lease_expires_at = now()
-      WHERE id = ANY($2::uuid[]) AND worker_id = $1
+    `UPDATE runs SET lease_expires_at = clock_timestamp()
+      WHERE id = ANY($2::uuid[]) AND worker_id = $1 AND lease_expires_at > clock_timestamp()
         AND status IN ('PROVISIONING','RUNNING','FINALIZING','CANCELLING')`,
     [workerId, runIds],
   );
@@ -74,32 +74,41 @@ export async function releaseLeases(q: Queryable, workerId: string, runIds: stri
  * Whether this worker still holds a valid lease on the run, judged by the database clock. Checked right
  * before side effects such as creating a sandbox: a claim reply can arrive after its lease already expired.
  */
-export async function stillLeased(q: Queryable, runId: string, workerId: string): Promise<boolean> {
+export async function stillLeased(
+  q: Queryable,
+  runId: string,
+  workerId: string,
+  finalizingMinutes?: number,
+): Promise<boolean> {
   const { rows } = await q.query<{ ok: boolean }>(
     `SELECT EXISTS (SELECT 1 FROM runs WHERE id = $1 AND worker_id = $2
        AND status IN ('PROVISIONING','RUNNING','FINALIZING','CANCELLING')
-       AND lease_expires_at > clock_timestamp()) AS ok`,
-    [runId, workerId],
+       AND lease_expires_at > clock_timestamp()
+       AND ($3::int IS NULL OR finalizing_started_at > clock_timestamp() - make_interval(mins => $3))) AS ok`,
+    [runId, workerId, finalizingMinutes ?? null],
   );
   return rows[0]?.ok ?? false;
 }
 
-/** Adopts an expired FINALIZING run with the same row lock and lease used by the queue. */
-export async function adoptFinalizing(
+/** Takes over one expired lease using the same row lock as the queue. */
+export async function adoptExpired(
   q: Queryable,
   workerId: string,
   leaseSeconds: number,
   trackedRunIds: string[],
+  statuses: readonly RunStatus[],
 ): Promise<LeaseState | null> {
   const { rows } = await q.query<LeaseState>(
     `WITH candidate AS (
-       SELECT id FROM runs WHERE status = 'FINALIZING' AND lease_expires_at <= now() AND id <> ALL($3::uuid[])
+       SELECT id FROM runs WHERE status = ANY($4::run_status[])
+         AND (lease_expires_at IS NULL OR lease_expires_at <= clock_timestamp())
+         AND id <> ALL($3::uuid[])
         ORDER BY lease_expires_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
      )
      UPDATE runs SET worker_id = $1, lease_expires_at = clock_timestamp() + make_interval(secs => $2)
       FROM candidate WHERE runs.id = candidate.id
      RETURNING runs.id, runs.status, runs.sandbox_id AS "sandboxId"`,
-    [workerId, leaseSeconds, trackedRunIds],
+    [workerId, leaseSeconds, trackedRunIds, statuses],
   );
   return rows[0] ?? null;
 }
