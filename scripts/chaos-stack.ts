@@ -288,6 +288,7 @@ async function processCrash(service: string) {
       `SELECT worker_id FROM runs WHERE id = '${runId}' AND status = 'RUNNING'`,
     );
   const primary = service === "orchestrator" ? await worker() : undefined;
+  const tokensAtKill = (await user.run(runId)).inputTokens;
   await killService(service, async () => {
     if (service === "api") {
       assert.equal(await stream, "disconnected");
@@ -298,9 +299,16 @@ async function processCrash(service: string) {
         { runId },
       );
       await wait(1500);
+    } else if (service === "gateway") {
+      // The model call after the tool goes through the proxy and is metered, so rising usage proves the
+      // tool completed while the gateway was down and its events must be delivered from the buffer.
+      await poll(
+        "tool completion while the gateway is down",
+        async () => (await user.run(runId)).inputTokens > tokensAtKill || undefined,
+        { timeout: 30_000, runId },
+      );
     } else {
-      // Keep the gateway down across tool completion to force buffered delivery on reconnect.
-      await wait(service === "gateway" ? 11_000 : 1000);
+      await wait(1000);
     }
   });
 
