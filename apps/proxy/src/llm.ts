@@ -4,7 +4,12 @@ import { failRun } from "@ca/db";
 import { serveMock } from "@ca/mock-model";
 import { z } from "zod";
 import { authorizeRun, type RunContext } from "./auth.ts";
-import { MAX_MODEL_BODY_BYTES, refuseOversizedBody } from "./body.ts";
+import {
+  MAX_MODEL_BODY_BYTES,
+  refuseOversizedBody,
+  refuseStagingBudget,
+  type stagingBudget,
+} from "./body.ts";
 import { addUsage, SseUsageMeter, type Usage, usageFromMessage } from "./metering.ts";
 import type { ProxyDeps } from "./proxy.ts";
 
@@ -31,7 +36,6 @@ function modelError(res: ServerResponse, status: number, type: string, message: 
 }
 
 async function readBody(req: IncomingMessage): Promise<Buffer<ArrayBuffer> | null> {
-  if (Number(req.headers["content-length"]) > MAX_MODEL_BODY_BYTES) return null;
   const chunks: Buffer[] = [];
   let bytes = 0;
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
@@ -161,13 +165,32 @@ export async function handleLlm(
   deps: ProxyDeps,
   path: string,
   call: ModelCall,
+  reserve: ReturnType<typeof stagingBudget>,
 ): Promise<void> {
   if (req.method !== "POST" || (path !== MESSAGE_PATH && path !== COUNT_PATH)) {
     return modelError(res, 404, "not_found_error", "not found");
   }
   if (!(await authorizeModelCall(req, res, deps, call))) return;
-  const body = await readBody(req);
-  if (body === null) return refuseOversizedBody(req, res);
+  if (Number(req.headers["content-length"]) > MAX_MODEL_BODY_BYTES) return refuseOversizedBody(req, res);
+  const release = reserve();
+  if (!release) return refuseStagingBudget(req, res);
+  try {
+    const body = await readBody(req);
+    if (body === null) return refuseOversizedBody(req, res);
+    await handleStagedModelBody(req, res, deps, path, call, body);
+  } finally {
+    release();
+  }
+}
+
+async function handleStagedModelBody(
+  req: IncomingMessage,
+  res: ServerResponse,
+  deps: ProxyDeps,
+  path: string,
+  call: ModelCall,
+  body: Buffer<ArrayBuffer>,
+): Promise<void> {
   // Run status and usage can change while an upload is in flight.
   const run = await authorizeModelCall(req, res, deps, call);
   if (!run) return;

@@ -17,7 +17,7 @@ import { seedRun, startTestDb, type TestDb } from "@ca/db/testing";
 import { estimateUsage, nextTurn, sseEvents } from "@ca/mock-model";
 import { createLogger, signRunToken } from "@ca/server-kit";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from "vitest";
-import { MAX_GIT_BODY_BYTES } from "./body.ts";
+import { MAX_GIT_BODY_BYTES, MODEL_STAGING_PER_REQUEST } from "./body.ts";
 import { configFromEnv, type ProxyConfig } from "./config.ts";
 import { createProxy } from "./proxy.ts";
 
@@ -261,6 +261,62 @@ it("forwards an authorized Git upload within the limit", async () => {
   expect(await response.text()).toBe("upload-pack result");
   expect(received).toEqual([{ path: `/${REPO}.git/git-upload-pack`, body }]);
 });
+
+it.each(["model", "git"])(
+  "caps aggregate %s staging and releases capacity when an upload disconnects",
+  async (route) => {
+    const isGit = route === "git";
+    const gitUpstream = await startUpstream((req, res) => {
+      req.resume();
+      res.end("upload-pack result");
+    });
+    const { url, proxy } = await startProxy({
+      gitUpstream,
+      modelStagingBytes: MODEL_STAGING_PER_REQUEST,
+      gitStagingBytes: MAX_GIT_BODY_BYTES,
+    });
+    let incoming: IncomingMessage | undefined;
+    proxy.server.prependOnceListener("request", (req) => {
+      incoming = req;
+    });
+    const path = isGit ? UPLOAD_PACK : COUNT;
+    const headers = {
+      ...bearer(run.token),
+      "content-type": isGit ? "application/x-git-upload-pack-request" : "application/json",
+    };
+    const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+    const writer = writable.getWriter();
+    const controller = new AbortController();
+    const pending = fetch(url + path, {
+      method: "POST",
+      headers,
+      body: readable,
+      duplex: "half",
+      signal: controller.signal,
+    }).catch(() => undefined);
+    const next = () => fetch(url + path, { method: "POST", headers, body: "{}" });
+    try {
+      await writer.write(Uint8Array.of(123));
+      await expect.poll(() => incoming?.readableDidRead).toBe(true);
+      const response = await next();
+      expect(response.status).toBe(503);
+      expect(response.headers.get("retry-after")).toBe("1");
+      expect(await response.json()).toMatchObject({ error: { type: "overloaded_error" } });
+      controller.abort();
+      await expect
+        .poll(async () => {
+          const retry = await next();
+          await retry.text();
+          return retry.status;
+        })
+        .toBe(200);
+    } finally {
+      controller.abort();
+      await writer.abort().catch(() => {});
+      await pending;
+    }
+  },
+);
 
 it.each([
   { route: "mock model", reason: "finished" },
