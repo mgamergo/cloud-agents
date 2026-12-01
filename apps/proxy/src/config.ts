@@ -1,6 +1,8 @@
 import { envs, loadEnv } from "@ca/server-kit";
 import { z } from "zod";
 
+const DEV_RUN_TOKEN_SECRET = "dev-run-token-secret-change-me-0123456789";
+
 /** Settings for the proxy and its two upstreams. */
 export type ProxyConfig = {
   port: number;
@@ -28,8 +30,14 @@ export function configFromEnv(env?: NodeJS.ProcessEnv): ProxyConfig {
     },
     env,
   );
-  if (values.MODEL_MODE === "live" && !values.ANTHROPIC_API_KEY) {
-    throw new Error("ANTHROPIC_API_KEY is required in live model mode");
+  if (values.MODEL_MODE === "live") {
+    if (values.RUN_TOKEN_SECRET === DEV_RUN_TOKEN_SECRET) {
+      throw new Error("RUN_TOKEN_SECRET must replace the development default in live model mode");
+    }
+    if (!values.ANTHROPIC_API_KEY) throw new Error("ANTHROPIC_API_KEY is required in live model mode");
+  }
+  if (values.GIT_UPSTREAM_TOKEN && new URL(values.GIT_UPSTREAM).protocol !== "https:") {
+    throw new Error("GIT_UPSTREAM must use HTTPS when GIT_UPSTREAM_TOKEN is set");
   }
   return {
     port: values.PORT,
