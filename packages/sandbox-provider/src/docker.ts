@@ -12,6 +12,9 @@ import {
 // Covers a cold image start on a busy CI runner; a broken runtime fails fast on its own.
 const PROBE_DEADLINE_MS = 60_000;
 
+/** A definitive answer from the runtime check, never retried. */
+class RuntimeProbeError extends Error {}
+
 /** Gives retries for the same run a deterministic container name. */
 export function containerName(runId: string): string {
   return `run-${runId}`;
@@ -38,60 +41,85 @@ export class DockerProvider implements SandboxProvider {
   }
 
   async validateRuntime(runtime: string, image: string): Promise<void> {
-    try {
-      const info: unknown = await this.docker.info();
-      if (
-        typeof info !== "object" ||
-        info === null ||
-        !("Runtimes" in info) ||
-        typeof info.Runtimes !== "object" ||
-        info.Runtimes === null ||
-        !Object.hasOwn(info.Runtimes, runtime)
-      ) {
-        throw new Error("Docker does not report the runtime as registered");
-      }
-      // Docker can report a registered runtime whose executable is missing or unusable.
-      const probe = await this.docker.createContainer({
-        Image: image,
-        Labels: {
-          [LABELS.managed]: "true",
-          [LABELS.deploymentId]: this.deploymentId,
-          [LABELS.runId]: crypto.randomUUID(),
-        },
-        Entrypoint: ["/bin/true"],
-        User: "1000:1000",
-        HostConfig: {
-          Runtime: runtime,
-          NetworkMode: "none",
-          ReadonlyRootfs: true,
-          CapDrop: ["ALL"],
-          SecurityOpt: ["no-new-privileges"],
-        },
-      });
+    const deadline = Date.now() + PROBE_DEADLINE_MS;
+    const progress = { step: "info" };
+    for (let attempt = 1; ; attempt++) {
       try {
-        await probe.start();
-        // wait() is one long-poll request and would hit the client's per-request timeout on a busy
-        // daemon, so poll short inspects against an overall deadline instead.
-        const deadline = Date.now() + PROBE_DEADLINE_MS;
-        for (;;) {
-          const { State } = await probe.inspect();
-          if (State.Status === "exited" || State.Status === "dead") {
-            if (State.ExitCode !== 0) throw new Error("runtime startup probe exited unsuccessfully");
-            break;
-          }
-          if (Date.now() >= deadline) throw new Error("runtime startup probe did not finish in time");
-          await delay(250);
+        await this.probeRuntime(runtime, image, deadline, progress);
+        return;
+      } catch (err) {
+        // An HTTP status or a failed check is Docker's answer. A dropped connection is not, so retry it.
+        const transient = statusCodeOf(err) === undefined && !(err instanceof RuntimeProbeError);
+        if (!transient || Date.now() >= deadline) {
+          const reason = err instanceof Error ? err.message : String(err);
+          throw new Error(
+            `SANDBOX_RUNTIME "${runtime}" failed validation on the Docker daemon at ${progress.step} (attempt ${attempt}): ${reason}`,
+            { cause: err },
+          );
         }
-      } finally {
-        await probe.remove({ force: true, v: true });
+        await delay(Math.min(500 * attempt, 5000));
       }
-    } catch (err) {
-      throw new Error(
-        `SANDBOX_RUNTIME "${runtime}" failed validation on the Docker daemon: ${err instanceof Error ? err.message : String(err)}`,
-        {
-          cause: err,
-        },
-      );
+    }
+  }
+
+  private async probeRuntime(
+    runtime: string,
+    image: string,
+    deadline: number,
+    progress: { step: string },
+  ): Promise<void> {
+    progress.step = "info";
+    const info: unknown = await this.docker.info();
+    if (
+      typeof info !== "object" ||
+      info === null ||
+      !("Runtimes" in info) ||
+      typeof info.Runtimes !== "object" ||
+      info.Runtimes === null ||
+      !Object.hasOwn(info.Runtimes, runtime)
+    ) {
+      throw new RuntimeProbeError("Docker does not report the runtime as registered");
+    }
+    // Docker can report a registered runtime whose executable is missing or unusable.
+    progress.step = "create";
+    const probe = await this.docker.createContainer({
+      Image: image,
+      Labels: {
+        [LABELS.managed]: "true",
+        [LABELS.deploymentId]: this.deploymentId,
+        [LABELS.runId]: crypto.randomUUID(),
+      },
+      Entrypoint: ["/bin/true"],
+      User: "1000:1000",
+      HostConfig: {
+        Runtime: runtime,
+        NetworkMode: "none",
+        ReadonlyRootfs: true,
+        CapDrop: ["ALL"],
+        SecurityOpt: ["no-new-privileges"],
+      },
+    });
+    try {
+      progress.step = "start";
+      await probe.start();
+      // wait() is one long-poll request and would hit the client's per-request timeout on a busy
+      // daemon, so poll short inspects against the deadline instead.
+      progress.step = "inspect";
+      for (;;) {
+        const { State } = await probe.inspect();
+        if (State.Status === "exited" || State.Status === "dead") {
+          if (State.ExitCode !== 0)
+            throw new RuntimeProbeError("runtime startup probe exited unsuccessfully");
+          return;
+        }
+        if (Date.now() >= deadline)
+          throw new RuntimeProbeError("runtime startup probe did not finish in time");
+        await delay(250);
+      }
+    } finally {
+      await probe.remove({ force: true, v: true }).catch(() => {
+        // The probe is labelled with this deployment, so the reaper removes a leftover.
+      });
     }
   }
 

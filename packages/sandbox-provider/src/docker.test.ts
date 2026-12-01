@@ -34,6 +34,26 @@ it("rejects an unregistered runtime using the Docker daemon runtime list", async
   );
 });
 
+it("retries a dropped daemon connection instead of failing startup", async () => {
+  let infos = 0;
+  await withDocker(
+    (req, res) => {
+      if (req.url === "/info" && ++infos === 1) {
+        req.socket.destroy();
+        return;
+      }
+      // An unregistered runtime is Docker's answer, so the second attempt fails without retrying.
+      res.setHeader("content-type", "application/json").end(JSON.stringify({ Runtimes: { runc: {} } }));
+    },
+    async (provider) => {
+      await expect(provider.validateRuntime("runsc", "image")).rejects.toThrow(
+        /at info \(attempt 2\).*registered/,
+      );
+    },
+  );
+  expect(infos).toBe(2);
+});
+
 it.each([
   { runtime: "runc", startError: false },
   { runtime: "runsc", startError: false },
