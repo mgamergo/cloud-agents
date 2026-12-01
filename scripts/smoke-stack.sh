@@ -63,6 +63,11 @@ sandbox_gateway=$(docker network inspect --format '{{range .IPAM.Config}}{{.Gate
 [[ ! "$sandbox_gateway" =~ ^[0-9A-Fa-f.:]+$ ]] || fail "sandbox bridge has a host address ($sandbox_gateway)"
 printf 'PASS sandbox bridge has no host address\n'
 
+# Numeric targets: TCP probes must not pass just because the sandbox can't resolve a name.
+postgres_ip=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' \
+  "$(docker compose -f infra/docker-compose.yml ps -q postgres)") || fail 'could not find the Postgres address'
+[[ "$postgres_ip" =~ ^[0-9.]+$ ]] || fail "unexpected Postgres address ($postgres_ip)"
+
 MSYS_NO_PATHCONV=1 docker run --rm --network cloud-agents_sandboxes --user 1000:1000 \
   --entrypoint bash cloud-agents/sandbox:dev -c "$(cat <<'PROBES'
 set -euo pipefail
@@ -111,9 +116,9 @@ if forbidden=$(env | grep -E 'ANTHROPIC_API_KEY|SECRET|DATABASE_URL|REDIS_URL' |
   exit 1
 fi
 printf 'PASS sandbox environment contains no service credentials\n'
-expect_blocked 'external HTTPS port' tcp_connect example.com 443
+expect_blocked 'external HTTPS port' tcp_connect 1.1.1.1 443
 expect_blocked 'external DNS' getent hosts example.com
-expect_blocked 'Postgres access' tcp_connect postgres 5432
+expect_blocked 'Postgres access' tcp_connect "$1" 5432
 expect_blocked 'Redis DNS' getent hosts redis
 expect_healthy proxy
 expect_healthy gateway
@@ -123,6 +128,6 @@ if ! code=$(curl -sS -m 5 -o /dev/null -w '%{http_code}' http://proxy:8080/anyth
 fi
 printf 'PASS unknown proxy route returns 404\n'
 PROBES
-)"
+)" _ "$postgres_ip"
 
 printf 'smoke test passed\n'

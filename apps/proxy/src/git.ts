@@ -47,6 +47,11 @@ async function authorizeRepo(
     respond(res, 403, `run is ${run.status}`);
     return false;
   }
+  // Failing the run is left to /llm, the agent's next model call.
+  if (run.usedTokens >= run.tokenBudget) {
+    respond(res, 403, "token budget exhausted");
+    return false;
+  }
   if (repo !== run.repo) {
     respond(res, 403, "this run cannot read that repository");
     return false;

@@ -28,4 +28,14 @@ describe("proxy configuration", () => {
     );
     expect(configFromEnv({ ...env, RUN_TOKEN_SECRET: customSecret }).modelMode).toBe("live");
   });
+
+  it("requires an HTTPS model endpoint in live mode", () => {
+    const env = { MODEL_MODE: "live", ANTHROPIC_API_KEY: "sk-test", RUN_TOKEN_SECRET: customSecret };
+    expect(() => configFromEnv({ ...env, ANTHROPIC_BASE_URL: "http://models.example" })).toThrow(
+      "ANTHROPIC_BASE_URL must use HTTPS in live model mode",
+    );
+    expect(configFromEnv({ ...env, ANTHROPIC_BASE_URL: "https://models.example" }).anthropicBaseUrl).toBe(
+      "https://models.example",
+    );
+  });
 });

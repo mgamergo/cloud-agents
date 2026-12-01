@@ -424,6 +424,20 @@ it("git: push, other repositories and bad tokens are refused", async () => {
   expect(noToken.headers.get("www-authenticate")).toBe('Basic realm="cloud-agents"');
 });
 
+it("git: an over-budget run is refused before anything is forwarded", async () => {
+  let upstreamRequests = 0;
+  const gitUpstream = await startUpstream((_req, res) => {
+    upstreamRequests += 1;
+    res.end();
+  });
+  const { url } = await startProxy({ gitUpstream });
+  await db.pool.query("UPDATE runs SET token_budget = 50, input_tokens = 60 WHERE id = $1", [run.runId]);
+  const refused = await fetch(url + INFO_REFS, { headers: bearer(run.token) });
+  expect(refused.status).toBe(403);
+  expect(await refused.text()).toBe("token budget exhausted");
+  expect(upstreamRequests).toBe(0);
+});
+
 it("counts tokens without metering the request in mock or live mode", async () => {
   const mock = await startProxy();
   const body = JSON.stringify(modelRequest);

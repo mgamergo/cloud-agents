@@ -35,6 +35,9 @@ export function configFromEnv(env?: NodeJS.ProcessEnv): ProxyConfig {
       throw new Error("RUN_TOKEN_SECRET must replace the development default in live model mode");
     }
     if (!values.ANTHROPIC_API_KEY) throw new Error("ANTHROPIC_API_KEY is required in live model mode");
+    if (new URL(values.ANTHROPIC_BASE_URL).protocol !== "https:") {
+      throw new Error("ANTHROPIC_BASE_URL must use HTTPS in live model mode");
+    }
   }
   if (values.GIT_UPSTREAM_TOKEN && new URL(values.GIT_UPSTREAM).protocol !== "https:") {
     throw new Error("GIT_UPSTREAM must use HTTPS when GIT_UPSTREAM_TOKEN is set");
