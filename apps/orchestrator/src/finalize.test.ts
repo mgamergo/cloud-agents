@@ -35,6 +35,9 @@ describe("publish policy", () => {
       }),
     );
     expect(() => checkStaged(["src/a"], 0, `-${token}\n+return 1;`)).not.toThrow();
+    expect(() => checkStaged(["src/a"], 0, '+  "api_key": "a-long-placeholder-value"')).toThrow(
+      expect.objectContaining({ code: "policy_secret_detected" }),
+    );
   });
 
   it("checks patch size in bytes and caps binary files and individual binary hunks", () => {
@@ -63,6 +66,7 @@ it("distinguishes transient HTTP and Git failures from permanent errors", () => 
   expect(githubError(403, true).retry).toBe(true);
   expect(githubError(403)).toMatchObject({ code: "github_access_denied", retry: false });
   expect(githubError(422)).toMatchObject({ code: "github_rejected", retry: false });
+  expect(githubError(422, false, true)).toMatchObject({ code: "github_unavailable", retry: true });
   expect(gitRemoteError("push", "fatal: returned error: 502").retry).toBe(true);
   expect(gitRemoteError("fetch", "Could not resolve host").retry).toBe(true);
   expect(gitRemoteError("push", "[remote rejected] hook declined").retry).toBe(false);

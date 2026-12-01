@@ -1,8 +1,12 @@
+import { execFile } from "node:child_process";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { link, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { z } from "zod";
+
+const exec = promisify(execFile);
 
 export const MOCK_APP_CREDENTIAL = "cloud-agents-local-mock-app";
 
@@ -123,7 +127,9 @@ export function githubRest(reposDir: string, appCredential: string) {
     if (!input.success) return respond(res, 422, { message: "Invalid draft pull request" });
     const { head, base } = input.data;
     // receive-pack publishes the ref before the finalizer asks for a PR.
-    if (!(await stat(join(bare, "refs/heads", head)).catch(() => null))?.isFile()) {
+    try {
+      await exec("git", ["--git-dir", bare, "show-ref", "--verify", "--quiet", `refs/heads/${head}`]);
+    } catch {
       return respond(res, 422, { message: "Head branch has not been pushed" });
     }
 

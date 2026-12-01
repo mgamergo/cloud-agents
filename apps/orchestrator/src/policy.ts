@@ -9,7 +9,7 @@ const CREDENTIALS = [
   /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/,
   /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/,
   /\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}\b/,
-  /\b(?:api[_-]?key|access[_-]?token|client[_-]?secret|password|secret)\s*[:=]\s*["'][^"'\s]{16,}["']/i,
+  /\b(?:api[_-]?key|access[_-]?token|client[_-]?secret|password|secret)["']?\s*[:=]\s*["'][^"'\s]{16,}["']/i,
 ];
 
 export function checkPatch(patch: string): void {
@@ -27,6 +27,9 @@ export function checkPatch(patch: string): void {
 export function checkStaged(paths: string[], binaryFiles: number, textDiff: string): void {
   for (const path of paths) {
     const parts = path.toLowerCase().split("/");
+    if (CREDENTIALS.some((pattern) => pattern.test(path))) {
+      throw new FinalizeError("policy_secret_detected", "Patch path contains a possible credential");
+    }
     if (parts[0] === ".github" && ["workflows", "actions"].includes(parts[1] ?? "")) {
       throw new FinalizeError("policy_workflow_change", "Patch changes GitHub workflows or actions");
     }

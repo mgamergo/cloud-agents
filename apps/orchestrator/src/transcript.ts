@@ -27,7 +27,7 @@ export async function reconcileTranscript(
       `WITH owned AS (
          SELECT id FROM runs WHERE id = $1 AND worker_id = $2
            AND status = 'FINALIZING' AND lease_expires_at > clock_timestamp()
-         FOR UPDATE
+         FOR NO KEY UPDATE
        )
        INSERT INTO run_events (run_id, seq, type, payload, created_at)
        SELECT owned.id, e.seq, e.type, e.payload, e.ts

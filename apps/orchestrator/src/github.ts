@@ -88,10 +88,10 @@ export class Github {
         .html_url;
     } catch (err) {
       if (!(err instanceof FinalizeError && err.httpStatus === 422)) throw err;
+      const existing = await this.find(repo, token, draft);
+      if (existing) return existing;
+      throw err;
     }
-    const existing = await this.find(repo, token, draft);
-    if (existing) return existing;
-    throw githubError(422);
   }
 
   private async request<S extends z.ZodType>(
@@ -120,14 +120,14 @@ export class Github {
       throw new FinalizeError("github_unavailable", "GitHub request did not complete", true);
     }
     if (!response.ok) {
-      const secondary =
-        response.status === 403 && /rate limit|abuse detection/i.test(await response.text().catch(() => ""));
+      const details = [403, 422].includes(response.status) ? await response.text().catch(() => "") : "";
       const limited =
-        secondary ||
+        /rate limit|abuse detection/i.test(details) ||
         response.headers.has("retry-after") ||
         response.headers.get("x-ratelimit-remaining") === "0";
+      const duplicatePull = response.status === 422 && /pull request already exists/i.test(details);
       await response.body?.cancel().catch(() => {});
-      throw githubError(response.status, limited);
+      throw githubError(response.status, limited, duplicatePull);
     }
     const parsed = schema.safeParse(await response.json().catch(() => undefined));
     if (!parsed.success) {

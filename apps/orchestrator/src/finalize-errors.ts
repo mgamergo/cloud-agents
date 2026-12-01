@@ -13,8 +13,12 @@ export class FinalizeError extends Error {
   }
 }
 
-export function githubError(status: number, rateLimited = false): FinalizeError {
-  const retry = status >= 500 || [408, 409, 425, 429].includes(status) || (status === 403 && rateLimited);
+export function githubError(status: number, rateLimited = false, duplicatePull = false): FinalizeError {
+  const retry =
+    duplicatePull ||
+    status >= 500 ||
+    [408, 409, 425, 429].includes(status) ||
+    (status === 403 && rateLimited);
   const code = retry
     ? "github_unavailable"
     : [401, 403, 404].includes(status)
