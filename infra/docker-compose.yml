@@ -72,7 +72,7 @@ services:
       <<: [*node-env, *s3-env]
       REDIS_URL: &redis-url redis://redis:6379
       SESSION_SECRET: ${SESSION_SECRET:-dev-session-secret-change-me-0123456789}
-      DEV_REPOS: acme/sample-repo:1:main
+      DEV_REPOS: ${DEV_REPOS:-acme/sample-repo:1:main}
       # Local stack only: the smoke test and the web UI sign in by name. The API refuses dev login in production.
       NODE_ENV: development
       ENABLE_DEV_LOGIN: "true"
@@ -119,7 +119,8 @@ services:
       RUN_TOKEN_SECRET: *run-token-secret
       MODEL_MODE: ${MODEL_MODE:-mock}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-      GIT_UPSTREAM: http://github-mock:8090
+      GIT_UPSTREAM: ${GIT_UPSTREAM:-http://github-mock:8090}
+      GIT_UPSTREAM_TOKEN: ${GIT_UPSTREAM_TOKEN:-}
     networks: [default, sandboxes]
     healthcheck: *internal-healthcheck
 
@@ -143,7 +144,12 @@ services:
     user: root
     volumes: [/var/run/docker.sock:/var/run/docker.sock]
     environment:
-      <<: *node-env
+      <<: [*node-env, *s3-env]
+      GITHUB_MODE: ${GITHUB_MODE:-mock}
+      GITHUB_MOCK_URL: http://github-mock:8090
+      GITHUB_APP_ID: ${GITHUB_APP_ID:-}
+      GITHUB_APP_PRIVATE_KEY: ${GITHUB_APP_PRIVATE_KEY:-}
+      WEB_URL: ${WEB_URL:-http://127.0.0.1:8000}
       RUN_TOKEN_SECRET: *run-token-secret
       SANDBOX_IMAGE: cloud-agents/sandbox:dev
       SANDBOX_NETWORK: cloud-agents_sandboxes

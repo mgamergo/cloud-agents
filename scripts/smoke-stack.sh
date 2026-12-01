@@ -19,7 +19,7 @@ json_field() {
 
 fail() {
   printf 'FAIL %s\n%s\n' "$1" "$run_json" >&2
-  docker compose -f infra/docker-compose.yml logs --tail 80 orchestrator gateway proxy >&2 || true
+  docker compose -f infra/docker-compose.yml logs --tail 80 orchestrator gateway proxy github-mock >&2 || true
   exit 1
 }
 
@@ -39,12 +39,46 @@ while (( SECONDS < deadline )); do
   run_json=$(api -b "$cookies" "$run_url") || fail 'could not fetch the run'
   status=$(json_field status <<< "$run_json")
   case "$status" in
-    FINALIZING) break ;;
-    FAILED|CANCELLED|TIMED_OUT|SUCCEEDED) fail "run reached $status" ;;
+    SUCCEEDED) break ;;
+    FAILED|CANCELLED|TIMED_OUT) fail "run reached $status" ;;
   esac
   sleep 2
 done
-[[ "$status" == FINALIZING ]] || fail 'run did not reach FINALIZING within 180 seconds'
+[[ "$status" == SUCCEEDED ]] || fail 'run did not reach SUCCEEDED within 180 seconds'
+branch=$(json_field resultBranch <<< "$run_json")
+pr_url=$(json_field prUrl <<< "$run_json")
+[[ "$branch" == "agent/$run_id" && "$pr_url" == */pull/* ]] || fail 'run has no recorded draft PR'
+
+if ! docker compose -f infra/docker-compose.yml exec -T github-mock node --input-type=module - "$branch" "$pr_url" <<'JS'
+import { MOCK_APP_CREDENTIAL } from "./apps/github-mock/src/server.ts";
+const [, , branch, prUrl] = process.argv;
+const origin = "http://127.0.0.1:8090";
+const token = await fetch(origin + "/app/installations/1/access_tokens", {
+  method: "POST",
+  headers: { authorization: `Bearer ${MOCK_APP_CREDENTIAL}`, "content-type": "application/json" },
+  body: JSON.stringify({
+    repositories: ["sample-repo"],
+    permissions: { contents: "write", pull_requests: "write" },
+  }),
+  signal: AbortSignal.timeout(5000),
+});
+if (!token.ok) throw new Error("could not get mock repository token");
+const auth = await token.json();
+const query = new URLSearchParams({ head: `acme:${branch}`, state: "all" });
+const response = await fetch(origin + "/repos/acme/sample-repo/pulls?" + query, {
+  headers: { authorization: `Bearer ${auth.token}` },
+  signal: AbortSignal.timeout(5000),
+});
+if (!response.ok) throw new Error("could not list mock draft PRs");
+const pulls = await response.json();
+if (pulls.length !== 1 || pulls[0].draft !== true || pulls[0].html_url !== prUrl ||
+    pulls[0].head.ref !== branch || pulls[0].base.ref !== "main") {
+  throw new Error("mock must contain exactly one matching draft PR");
+}
+JS
+then
+  fail 'could not verify the single recorded draft PR on the GitHub mock'
+fi
 
 events=$(api -b "$cookies" "$run_url/events?limit=1000") || fail 'could not fetch the run events'
 event_count=$(node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).items.length' <<< "$events")
@@ -53,7 +87,7 @@ diff=$(api -b "$cookies" "$run_url/diff") || fail 'could not fetch the run diff'
 grep -Fxq -- '+  return a + b;' <<< "$diff" || fail 'diff does not fix the fixture'
 input_tokens=$(json_field inputTokens <<< "$run_json")
 (( input_tokens > 0 )) || fail 'expected nonzero metered input tokens'
-printf 'PASS run reached FINALIZING with %s events, the expected diff, and %s input tokens\n' \
+printf 'PASS run reached SUCCEEDED with one draft PR, %s events, the expected diff, and %s input tokens\n' \
   "$event_count" "$input_tokens"
 
 # With an isolated gateway the bridge has no host address (Docker prints a missing one as "invalid IP"),
@@ -111,7 +145,7 @@ expect_healthy() {
   printf 'PASS %s health endpoint reachable\n' "$service"
 }
 
-if forbidden=$(env | grep -E 'ANTHROPIC_API_KEY|SECRET|DATABASE_URL|REDIS_URL' | cut -d= -f1); then
+if forbidden=$(env | grep -E 'ANTHROPIC_API_KEY|SECRET|DATABASE_URL|REDIS_URL|GITHUB_APP|GIT_UPSTREAM_TOKEN' | cut -d= -f1); then
   printf 'FAIL sandbox has forbidden environment variables\n%s\n' "$forbidden" >&2
   exit 1
 fi
@@ -120,6 +154,7 @@ expect_blocked 'external HTTPS port' tcp_connect 1.1.1.1 443
 expect_blocked 'external DNS' getent hosts example.com
 expect_blocked 'Postgres access' tcp_connect "$1" 5432
 expect_blocked 'Redis DNS' getent hosts redis
+expect_blocked 'GitHub mock DNS' getent hosts github-mock
 expect_healthy proxy
 expect_healthy gateway
 if ! code=$(curl -sS -m 5 -o /dev/null -w '%{http_code}' http://proxy:8080/anything) || [[ "$code" != 404 ]]; then
