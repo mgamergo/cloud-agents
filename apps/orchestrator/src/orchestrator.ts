@@ -260,10 +260,18 @@ export class Orchestrator {
     if (!owned || this.provisioning.has(runId) || this.handingOff) return;
     const { pool, provider, config, log } = this.deps;
     const { workerId } = config;
-    const run = await getRun(pool, runId);
+    let run = await getRun(pool, runId);
     if (!run || run.workerId !== workerId) {
       this.owned.delete(runId);
       return;
+    }
+    if (!isTerminal(run.status) && !(await stillLeased(pool, runId, workerId))) {
+      // A terminal transition clears the lease. Re-read before dropping the sandbox from tracking.
+      run = await getRun(pool, runId);
+      if (!run || run.workerId !== workerId || !isTerminal(run.status)) {
+        this.owned.delete(runId);
+        return;
+      }
     }
     owned.status = run.status;
     owned.sandboxId = run.sandboxId ?? owned.sandboxId;
@@ -271,10 +279,6 @@ export class Orchestrator {
     if (isTerminal(run.status)) {
       this.owned.delete(runId);
       if (owned.sandboxId && !owned.destroyed && this.canAct()) await provider.destroy(owned.sandboxId);
-      return;
-    }
-    if (!(await stillLeased(pool, runId, workerId))) {
-      this.owned.delete(runId);
       return;
     }
     if (!this.canAct()) return;

@@ -1,10 +1,11 @@
 import { setTimeout as delay } from "node:timers/promises";
+import * as dbOperations from "@ca/db";
 import { failRun, getRun, releaseLeases, transition } from "@ca/db";
 import type { TestDb } from "@ca/db/testing";
 import { seedRun, startTestDb } from "@ca/db/testing";
 import { FakeProvider } from "@ca/sandbox-provider";
 import { createLogger, verifyRunToken } from "@ca/server-kit";
-import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { OrchestratorConfig } from "./config.ts";
 import { Orchestrator } from "./orchestrator.ts";
 
@@ -170,6 +171,31 @@ it("a run that failed elsewhere has its sandbox destroyed", async () => {
 
     await waitFor(() => !provider.byRunId(runId) && !orch.ownedRunIds.includes(runId));
   } finally {
+    await orch.stop();
+  }
+});
+
+it("destroys the sandbox when failure commits during the reconcile lease check", async () => {
+  const { orch, provider } = setup();
+  const { runId } = await seedRun(db.pool);
+  await orch.claimOnce();
+  await orch.idle();
+  expect(provider.byRunId(runId)).toBeDefined();
+  expect(await transition(db.pool, { runId, to: "RUNNING" })).toMatchObject({ status: "RUNNING" });
+
+  const { stillLeased } = dbOperations;
+  const checkLease = vi.spyOn(dbOperations, "stillLeased").mockImplementationOnce(async (...args) => {
+    await failRun(db.pool, { runId, code: "refused", message: "x" });
+    return stillLeased(...args);
+  });
+  try {
+    await orch.reconcile(runId);
+    expect(checkLease).toHaveBeenCalledOnce();
+    expect(await getRun(db.pool, runId)).toMatchObject({ status: "FAILED" });
+    expect(provider.byRunId(runId)).toBeUndefined();
+    expect(orch.ownedRunIds).not.toContain(runId);
+  } finally {
+    checkLease.mockRestore();
     await orch.stop();
   }
 });
