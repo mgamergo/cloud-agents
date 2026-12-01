@@ -12,6 +12,8 @@ const MESSAGE_PATH = "/llm/v1/messages";
 const COUNT_PATH = "/llm/v1/messages/count_tokens";
 const RESPONSE_HEADERS = ["content-type", "request-id", "retry-after", "x-should-retry"];
 
+export type ModelCall = { runId?: string; usage?: Usage; meter?: SseUsageMeter };
+
 const mockRequestSchema = z.looseObject({
   messages: z.array(z.looseObject({ role: z.string(), content: z.unknown() })),
   system: z.unknown().optional(),
@@ -45,9 +47,12 @@ async function authorizeModelCall(
   req: IncomingMessage,
   res: ServerResponse,
   deps: ProxyDeps,
+  call: ModelCall,
 ): Promise<RunContext | null> {
   if (res.destroyed) return null;
-  const run = await authorizeRun(deps.pool, deps.config.runTokenSecret, req.headers);
+  const run = await authorizeRun(deps.pool, deps.config.runTokenSecret, req.headers, (runId) => {
+    call.runId = runId;
+  });
   if (!run) {
     modelError(res, 401, "authentication_error", "invalid run token");
     return null;
@@ -74,7 +79,7 @@ async function recordUsage(deps: ProxyDeps, runId: string, usage: Usage): Promis
   try {
     await addUsage(deps.pool, runId, usage);
   } catch (err) {
-    deps.log.error({ err, runId }, "could not record model usage");
+    deps.log.error({ err, runId, usage }, "could not record model usage");
   }
 }
 
@@ -83,6 +88,7 @@ async function serveLive(
   res: ServerResponse,
   deps: ProxyDeps,
   request: { path: string; body: Buffer<ArrayBuffer>; runId: string },
+  call: ModelCall,
 ): Promise<void> {
   const { anthropicApiKey, anthropicBaseUrl } = deps.config;
   if (!anthropicApiKey) throw new Error("model API key is missing");
@@ -103,8 +109,6 @@ async function serveLive(
   const controller = new AbortController();
   const onClose = () => controller.abort();
   res.once("close", onClose);
-  let meter: SseUsageMeter | undefined;
-  let usage: Usage | undefined;
   try {
     const { path, body } = request;
     const query = req.url?.slice(path.length) ?? "";
@@ -127,23 +131,23 @@ async function serveLive(
       const responseBody = await upstream.text();
       try {
         const message: unknown = JSON.parse(responseBody);
-        usage = usageFromMessage(message);
+        call.usage = usageFromMessage(message);
       } catch {
         // Forward even an invalid JSON response so the client can handle the upstream error.
       }
       res.write(responseBody);
     } else if (upstream.body) {
-      if (contentType === "text/event-stream" && path === MESSAGE_PATH) meter = new SseUsageMeter();
+      if (contentType === "text/event-stream" && path === MESSAGE_PATH) call.meter = new SseUsageMeter();
       const decoder = new TextDecoder();
       for await (const chunk of upstream.body) {
-        meter?.push(decoder.decode(chunk, { stream: true }));
+        call.meter?.push(decoder.decode(chunk, { stream: true }));
         if (!res.write(chunk)) await once(res, "drain", { signal: controller.signal });
       }
     }
   } catch (err) {
     if (!controller.signal.aborted) throw err;
   } finally {
-    const observedUsage = meter?.usage ?? usage;
+    const observedUsage = call.meter?.usage ?? call.usage;
     if (observedUsage) await recordUsage(deps, request.runId, observedUsage);
     res.off("close", onClose);
   }
@@ -156,17 +160,20 @@ export async function handleLlm(
   res: ServerResponse,
   deps: ProxyDeps,
   path: string,
+  call: ModelCall,
 ): Promise<void> {
   if (req.method !== "POST" || (path !== MESSAGE_PATH && path !== COUNT_PATH)) {
     return modelError(res, 404, "not_found_error", "not found");
   }
-  if (!(await authorizeModelCall(req, res, deps))) return;
+  if (!(await authorizeModelCall(req, res, deps, call))) return;
   const body = await readBody(req);
   if (body === null) return refuseOversizedBody(req, res);
   // Run status and usage can change while an upload is in flight.
-  const run = await authorizeModelCall(req, res, deps);
+  const run = await authorizeModelCall(req, res, deps, call);
   if (!run) return;
-  if (deps.config.modelMode === "live") return serveLive(req, res, deps, { path, body, runId: run.runId });
+  if (deps.config.modelMode === "live") {
+    return serveLive(req, res, deps, { path, body, runId: run.runId }, call);
+  }
   if (path === COUNT_PATH) return respond(res, 200, { input_tokens: Math.ceil(body.length / 4) });
 
   let parsed: unknown;
@@ -178,10 +185,11 @@ export async function handleLlm(
   const mockRequest = mockRequestSchema.safeParse(parsed);
   if (!mockRequest.success) return modelError(res, 400, "invalid_request_error", "invalid message request");
   const { usage } = await serveMock(mockRequest.data, res, { delayMs: deps.config.mockDelayMs });
-  await recordUsage(deps, run.runId, {
+  call.usage = {
     inputTokens: usage.input_tokens,
     outputTokens: usage.output_tokens,
     cacheReadTokens: usage.cache_read_input_tokens,
     cacheWriteTokens: usage.cache_creation_input_tokens,
-  });
+  };
+  await recordUsage(deps, run.runId, call.usage);
 }

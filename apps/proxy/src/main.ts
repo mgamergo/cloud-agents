@@ -15,6 +15,9 @@ const proxy = createProxy({ pool, config, log });
 const port = await proxy.listen(config.port);
 log.info({ port, modelMode: config.modelMode }, "proxy listening");
 onShutdown(log).add(async () => {
-  await proxy.close();
-  await pool.end();
+  try {
+    await proxy.close();
+  } finally {
+    await pool.end();
+  }
 });

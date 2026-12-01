@@ -17,6 +17,7 @@ export async function authorizeRun(
   pool: Pool,
   secret: string,
   headers: IncomingHttpHeaders,
+  onVerified?: (runId: string) => void,
 ): Promise<RunContext | null> {
   let runId: string;
   try {
@@ -25,6 +26,7 @@ export async function authorizeRun(
     if (err instanceof RunTokenError) return null;
     throw err;
   }
+  onVerified?.(runId);
   const { rows } = await pool.query<RunContext>(
     `SELECT r.id AS "runId", r.status, t.repo_full_name AS repo,
             r.token_budget AS "tokenBudget", (r.input_tokens + r.output_tokens) AS "usedTokens"

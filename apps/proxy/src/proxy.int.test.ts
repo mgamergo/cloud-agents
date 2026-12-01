@@ -514,6 +514,66 @@ it("aborts a disconnected live stream and records the usage already received", a
     });
 });
 
+it("waits for an interrupted live stream's usage write before close resolves", async () => {
+  const anthropicBaseUrl = await startUpstream((req, res) => {
+    req.resume();
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    const [start] = sseEvents(liveTurn, liveUsage, modelRequest.model);
+    if (start === undefined) throw new Error("missing message_start");
+    res.write(start);
+  });
+  const { proxy, url } = await startProxy({
+    modelMode: "live",
+    anthropicBaseUrl,
+    anthropicApiKey: "sk-real",
+  });
+  // The response headers are sent with the first event, after the proxy has metered it.
+  const reply = await messages(url, run.token);
+  expect(reply.status).toBe(200);
+
+  const lock = await db.pool.connect();
+  let closing: Promise<void>;
+  try {
+    await lock.query("BEGIN");
+    await lock.query("SELECT id FROM runs WHERE id = $1 FOR UPDATE", [run.runId]);
+    const {
+      rows: [blocker],
+    } = await lock.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+    if (!blocker) throw new Error("missing row-lock holder");
+    let closed = false;
+    closing = proxy.close().then(() => {
+      closed = true;
+    });
+    await expect
+      .poll(async () => {
+        const { rows } = await db.pool.query<{ waiting: boolean }>(
+          `SELECT EXISTS (
+             SELECT FROM pg_stat_activity
+              WHERE $1 = ANY(pg_blocking_pids(pid))
+                AND query LIKE 'UPDATE runs SET input_tokens%'
+           ) AS waiting`,
+          [blocker.pid],
+        );
+        return rows[0]?.waiting;
+      })
+      .toBe(true);
+    expect(closed).toBe(false);
+  } finally {
+    try {
+      await lock.query("ROLLBACK");
+    } finally {
+      lock.release();
+    }
+  }
+  await closing;
+  expect(await getRun(db.pool, run.runId)).toMatchObject({
+    inputTokens: 100,
+    outputTokens: 1,
+    cacheReadTokens: 40,
+    cacheWriteTokens: 10,
+  });
+});
+
 it.skipIf(process.platform === "win32")("a real git clone works through the proxy", async () => {
   const root = await mkdtemp(join(tmpdir(), "ca-proxy-git-"));
   disposers.push(() => rm(root, { recursive: true, force: true }));
