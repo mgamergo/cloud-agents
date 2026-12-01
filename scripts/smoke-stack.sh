@@ -68,13 +68,33 @@ MSYS_NO_PATHCONV=1 docker run --rm --network cloud-agents_sandboxes --user 1000:
 set -euo pipefail
 
 expect_blocked() {
-  local label=$1 output
+  local label=$1 output status
   shift
-  if output=$("$@" 2>&1); then
-    printf 'FAIL %s succeeded unexpectedly\n%s\n' "$label" "$output" >&2
+  status=0
+  output=$("$@" 2>&1) || status=$?
+  if (( status != 2 )); then
+    printf 'FAIL %s expected a blocked probe (exit 2), got exit %s\n%s\n' "$label" "$status" "$output" >&2
     exit 1
   fi
   printf 'PASS %s blocked\n' "$label"
+}
+
+tcp_connect() {
+  local status=0
+  # Bound the whole probe, including DNS and additional addresses tried by create_connection.
+  timeout 5s python3 - "$1" "$2" <<'PY' || status=$?
+import socket
+import sys
+
+try:
+    connection = socket.create_connection((sys.argv[1], int(sys.argv[2])), timeout=5)
+except OSError as err:
+    print(err, file=sys.stderr)
+    sys.exit(2)
+connection.close()
+PY
+  if (( status == 124 )); then return 2; fi
+  return "$status"
 }
 
 expect_healthy() {
@@ -91,9 +111,9 @@ if forbidden=$(env | grep -E 'ANTHROPIC_API_KEY|SECRET|DATABASE_URL|REDIS_URL' |
   exit 1
 fi
 printf 'PASS sandbox environment contains no service credentials\n'
-expect_blocked 'external HTTPS' curl -sS -m 5 https://example.com
+expect_blocked 'external HTTPS port' tcp_connect example.com 443
 expect_blocked 'external DNS' getent hosts example.com
-expect_blocked 'Postgres access' curl -sS -m 5 http://postgres:5432
+expect_blocked 'Postgres access' tcp_connect postgres 5432
 expect_blocked 'Redis DNS' getent hosts redis
 expect_healthy proxy
 expect_healthy gateway
