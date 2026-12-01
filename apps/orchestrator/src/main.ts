@@ -9,11 +9,12 @@ import { Orchestrator } from "./orchestrator.ts";
 const { DATABASE_URL: databaseUrl } = loadEnv({ DATABASE_URL: z.string().min(1) });
 const config = configFromEnv();
 const log = createLogger("orchestrator");
+const provider = new DockerProvider({ deploymentId: config.deploymentId });
+await provider.validateRuntime(config.sandbox.runtime, config.sandbox.image);
 const pool = createPool(databaseUrl, {
   application: "orchestrator",
   onError: (err) => log.error({ err }, "postgres idle client error"),
 });
-const provider = new DockerProvider();
 const finalizer = finalizerFromEnv(pool, log);
 const orchestrator = new Orchestrator({ pool, databaseUrl, provider, log, config, finalizer });
 
@@ -23,4 +24,7 @@ onShutdown(log).add(async () => {
   await pool.end();
 });
 await orchestrator.start();
-log.info({ workerId: config.workerId }, "orchestrator started");
+log.info(
+  { workerId: config.workerId, deploymentId: config.deploymentId, runtime: config.sandbox.runtime },
+  "orchestrator started",
+);

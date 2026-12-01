@@ -165,7 +165,9 @@ services:
       SANDBOX_IMAGE: cloud-agents/sandbox:dev
       NODE_ENV: ${NODE_ENV:-development}
       ENABLE_DEV_LOGIN: ${ENABLE_DEV_LOGIN:-true}
-      SANDBOX_NETWORK: cloud-agents_sandboxes
+      SANDBOX_NETWORK: ${COMPOSE_PROJECT_NAME:-cloud-agents}_sandboxes
+      SANDBOX_RUNTIME: ${SANDBOX_RUNTIME:-runc}
+      SANDBOX_DEPLOYMENT_ID: ${SANDBOX_DEPLOYMENT_ID:-${COMPOSE_PROJECT_NAME:-cloud-agents}}
       SANDBOX_GATEWAY_URL: ws://gateway:8080
       SANDBOX_LLM_BASE_URL: http://proxy:8080/llm
       SANDBOX_GIT_BASE_URL: http://proxy:8080/git
@@ -199,7 +201,7 @@ networks:
   default: {}
   # Docker gives sandboxes no route out. Only the proxy and gateway are attached as services.
   sandboxes:
-    name: cloud-agents_sandboxes
+    name: ${COMPOSE_PROJECT_NAME:-cloud-agents}_sandboxes
     internal: true
     driver_opts:
       # Engine 28.0.0+ can leave the bridge without a host address.

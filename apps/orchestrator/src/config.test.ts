@@ -19,3 +19,15 @@ describe("configFromEnv", () => {
     expect(() => configFromEnv({ ...base, HEARTBEAT_MS: "15000" })).toThrow(/invalid timing/);
   });
 });
+
+it("defaults to runc and selects the configured runtime and deployment", () => {
+  expect(configFromEnv(base)).toMatchObject({ deploymentId: "cloud-agents", sandbox: { runtime: "runc" } });
+  expect(configFromEnv({ ...base, SANDBOX_RUNTIME: "runsc", SANDBOX_DEPLOYMENT_ID: "east" })).toMatchObject({
+    deploymentId: "east",
+    sandbox: { runtime: "runsc" },
+  });
+  expect(() => configFromEnv({ ...base, SANDBOX_RUNTIME: "" })).toThrow(/SANDBOX_RUNTIME/);
+  expect(() => configFromEnv({ ...base, SANDBOX_DEPLOYMENT_ID: "west=other" })).toThrow(
+    /SANDBOX_DEPLOYMENT_ID/,
+  );
+});

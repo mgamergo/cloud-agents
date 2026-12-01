@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
+import { DEFAULT_DEPLOYMENT_ID } from "@ca/sandbox-provider";
 import { envs, loadEnv } from "@ca/server-kit";
 import { z } from "zod";
 
 /** Replica identity, sandbox settings, and scheduling limits. */
 export type OrchestratorConfig = {
   workerId: string;
+  deploymentId: string;
   runTokenSecret: string;
   sandbox: {
     image: string;
@@ -13,7 +15,7 @@ export type OrchestratorConfig = {
     cpu: number;
     memoryMb: number;
     pidsLimit: number;
-    runtime?: string;
+    runtime: string;
   };
   /** URLs as seen from inside a sandbox. */
   sandboxEnv: { gatewayUrl: string; llmBaseUrl: string; gitBaseUrl: string };
@@ -48,7 +50,14 @@ export function configFromEnv(env?: NodeJS.ProcessEnv): OrchestratorConfig {
       SANDBOX_CPU: z.coerce.number().positive().default(2),
       SANDBOX_MEMORY_MB: positiveInt(4096),
       SANDBOX_PIDS: positiveInt(512),
-      SANDBOX_RUNTIME: z.string().optional(),
+      SANDBOX_RUNTIME: z
+        .string()
+        .regex(/^[A-Za-z0-9_.-]+$/)
+        .default("runc"),
+      SANDBOX_DEPLOYMENT_ID: z
+        .string()
+        .regex(/^[A-Za-z0-9_.-]{1,128}$/)
+        .default(DEFAULT_DEPLOYMENT_ID),
       SANDBOX_GATEWAY_URL: envs.url().default("ws://gateway:8080"),
       SANDBOX_LLM_BASE_URL: envs.url().default("http://proxy:8080/llm"),
       SANDBOX_GIT_BASE_URL: envs.url().default("http://proxy:8080/git"),
@@ -80,6 +89,7 @@ export function configFromEnv(env?: NodeJS.ProcessEnv): OrchestratorConfig {
   }
   return {
     workerId: `${hostname()}-${randomUUID().slice(0, 8)}`,
+    deploymentId: values.SANDBOX_DEPLOYMENT_ID,
     runTokenSecret: values.RUN_TOKEN_SECRET,
     sandbox: {
       image: values.SANDBOX_IMAGE,
@@ -87,7 +97,7 @@ export function configFromEnv(env?: NodeJS.ProcessEnv): OrchestratorConfig {
       cpu: values.SANDBOX_CPU,
       memoryMb: values.SANDBOX_MEMORY_MB,
       pidsLimit: values.SANDBOX_PIDS,
-      ...(values.SANDBOX_RUNTIME === undefined ? {} : { runtime: values.SANDBOX_RUNTIME }),
+      runtime: values.SANDBOX_RUNTIME,
     },
     sandboxEnv: {
       gatewayUrl: values.SANDBOX_GATEWAY_URL,

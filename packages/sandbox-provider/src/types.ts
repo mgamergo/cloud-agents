@@ -1,5 +1,12 @@
 /** Docker labels shared by providers and the orchestrator. */
-export const LABELS = { managed: "ca.managed", runId: "ca.run_id", taskId: "ca.task_id" } as const;
+export const LABELS = {
+  managed: "ca.managed",
+  deploymentId: "ca.deployment_id",
+  runId: "ca.run_id",
+  taskId: "ca.task_id",
+} as const;
+
+export const DEFAULT_DEPLOYMENT_ID = "cloud-agents";
 
 /** Configuration for a single run's sandbox. */
 export type SandboxSpec = {
