@@ -26,6 +26,7 @@
     "stack:up": "bun run --cwd apps/web build && docker compose -f infra/docker-compose.yml --profile images build sandbox-image && docker compose -f infra/docker-compose.yml up -d --build --wait",
     "stack:down": "docker compose -f infra/docker-compose.yml down",
     "smoke": "bash scripts/smoke-stack.sh",
+    "demo": "bash scripts/demo.sh",
     "dev:web": "bun run --cwd apps/web dev"
   },
   "devDependencies": {
