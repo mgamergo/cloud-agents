@@ -162,7 +162,7 @@ export class Persistor {
   }
 
   private async backoff(err: unknown): Promise<void> {
-    this.log.error({ err }, "persistor iteration failed");
+    this.log.warn({ err }, "persistor iteration failed");
     await setTimeout(1_000);
   }
 

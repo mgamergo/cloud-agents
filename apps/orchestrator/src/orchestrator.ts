@@ -188,7 +188,7 @@ export class Orchestrator {
         );
       }
     } catch (err) {
-      log.error({ err }, "orchestrator claim failed");
+      log.warn({ err }, "orchestrator claim failed");
     }
     return claimed;
   }
@@ -245,7 +245,7 @@ export class Orchestrator {
     const pending = previous
       .then(() => this.reconcileRun(runId))
       .catch((err: unknown) => {
-        this.deps.log.error({ err, runId }, "orchestrator reconcile failed");
+        this.deps.log.warn({ err, runId }, "orchestrator reconcile failed");
       })
       .finally(() => {
         if (this.reconciling.get(runId) === pending) this.reconciling.delete(runId);
@@ -346,8 +346,8 @@ export class Orchestrator {
     try {
       const outcome = await finalizer
         .attempt(runId, config.workerId, () => this.canAct(), config.finalizingMinutes)
-        .catch(() => {
-          log.warn({ runId }, "finalization interrupted");
+        .catch((err: unknown) => {
+          log.warn({ err, runId }, "orchestrator finalization interrupted");
           return "retry";
         });
       if (outcome === "finished") {
@@ -458,20 +458,22 @@ export class Orchestrator {
 
   private schedule(ms: number, loop: string, work: () => Promise<unknown>): void {
     let pending = false;
+    // Polling owns the worker's lifetime even when all database sockets are closed.
     this.timers.push(
       setInterval(() => {
         if (pending || this.stopping) return;
         pending = true;
         this.track(
-          work()
+          Promise.resolve()
+            .then(work)
             .catch((err: unknown) => {
-              this.deps.log.error({ err, loop }, "orchestrator loop failed");
+              this.deps.log.warn({ err, loop }, "orchestrator loop failed");
             })
             .finally(() => {
               pending = false;
             }),
         );
-      }, ms).unref(),
+      }, ms),
     );
   }
 }

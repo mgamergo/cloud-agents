@@ -49,10 +49,11 @@ export class PostgresListener {
       void client.end().catch((closeErr: unknown) => {
         log.warn({ err: closeErr, listener: name }, "postgres listener close failed");
       });
+      // A running subscription must outlive the disconnected socket.
       this.reconnectTimer = setTimeout(() => {
         this.reconnectTimer = undefined;
         void this.start();
-      }, retryInMs).unref();
+      }, retryInMs);
     };
 
     client.on("error", reconnect);
