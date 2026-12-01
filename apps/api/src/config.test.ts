@@ -11,14 +11,19 @@ const requiredEnv = {
 
 it("defaults development login to disabled", () => {
   expect(loadApiEnv(requiredEnv).ENABLE_DEV_LOGIN).toBe(false);
-  expect(loadApiEnv({ ...requiredEnv, ENABLE_DEV_LOGIN: "true" }).ENABLE_DEV_LOGIN).toBe(true);
 });
 
-it("rejects startup configuration with development login enabled in production", () => {
-  const production = { ...requiredEnv, NODE_ENV: "production" };
-  expect(loadApiEnv(production).ENABLE_DEV_LOGIN).toBe(false);
-  expect(() => loadApiEnv({ ...production, ENABLE_DEV_LOGIN: "true" })).toThrow(
-    "ENABLE_DEV_LOGIN: cannot be enabled in production",
+it.each(["development", "test"])("allows development login to be enabled under %s", (NODE_ENV) => {
+  const env = { ...requiredEnv, NODE_ENV };
+  expect(loadApiEnv(env).ENABLE_DEV_LOGIN).toBe(false);
+  expect(loadApiEnv({ ...env, ENABLE_DEV_LOGIN: "true" }).ENABLE_DEV_LOGIN).toBe(true);
+});
+
+it.each([undefined, "", "production", "staging"])("refuses development login under %j", (NODE_ENV) => {
+  const env = { ...requiredEnv, NODE_ENV };
+  expect(loadApiEnv(env).ENABLE_DEV_LOGIN).toBe(false);
+  expect(() => loadApiEnv({ ...env, ENABLE_DEV_LOGIN: "true" })).toThrow(
+    "ENABLE_DEV_LOGIN: requires NODE_ENV=development or NODE_ENV=test",
   );
 });
 
