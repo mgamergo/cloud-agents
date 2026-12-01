@@ -12,7 +12,7 @@ Legend: ✅ implemented · 🚧 in progress · ⏳ planned · 💡 future idea (
 | 2. Event pipeline | Gateway (WebSocket ingest, acks, artifact upload), Redis two-stream write, persistor | Events reach `run_events`; killing the persistor mid-run loses and duplicates nothing | ✅ |
 | 3. Orchestrator | Claim loop, leases + heartbeat + fencing, Docker provider, provisioning, watchdog | A queued run is claimed and provisioned; 5 claimers × 100 runs never double-claim | ✅ |
 | 4. API + live UI | REST, idempotent create, SSE stitching, dashboard stream, React control plane | Create from the browser and watch live; reconnects show no gap or duplicate | ✅ |
-| 5. Credential proxy | `/llm` with key injection + metering + budget, `/git` read-only for one repo (served by the GitHub mock's read side), internal network, a real sandbox container end to end | Inside a sandbox, `env` shows no real secret and the internet is unreachable | ⏳ |
+| 5. Credential proxy | `/llm` with key injection + metering + budget, `/git` read-only for one repo (served by the GitHub mock's read side), internal network, a real sandbox container end to end | Inside a sandbox, `env` shows no real secret and the internet is unreachable | ✅ |
 | 6. Git + PRs | GitHub App tokens, finalizer, policy checks, idempotent PR, local GitHub mock | A draft PR appears; re-running finalize creates no second PR | ⏳ |
 | 7. Reliability | Cancel, reaper, adoption, retries with backoff, graceful shutdown, chaos tests | Killing any one process mid-run loses no run and leaks no sandbox | ⏳ |
 | 8. Observability | OpenTelemetry trace per run, Prometheus metrics, cost accounting in the UI | One trace shows a whole run; cost appears live | ⏳ |
