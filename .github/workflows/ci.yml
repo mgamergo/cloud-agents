@@ -84,6 +84,8 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run stack:up
       - run: bun run smoke
+      - name: Run the README demo against the stack
+        run: bun run demo
       - name: Kill and recover components during active runs
         run: node scripts/chaos-stack.ts
         timeout-minutes: 14

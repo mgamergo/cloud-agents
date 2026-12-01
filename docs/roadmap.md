@@ -16,7 +16,7 @@ Legend: ✅ implemented · 🚧 in progress · ⏳ planned · ⏸ deferred · �
 | 6. Git + PRs | GitHub App tokens, finalizer, policy checks, idempotent PR, local GitHub mock | A draft PR appears; re-running finalize creates no second PR | ✅ |
 | 7. Reliability | Cancel, reaper, adoption, retries with backoff, graceful shutdown, chaos tests | Killing any one process mid-run loses no run and leaks no sandbox | ✅ |
 | 8. Observability | OpenTelemetry trace per run, Prometheus metrics, cost accounting in the UI | One trace shows a whole run; cost appears live | ⏸ |
-| 9. Hardening + docs | gVisor runtime option, rate limits, README quickstart, demo script | A stranger can follow the README and run it | 🚧 |
+| 9. Hardening + docs | gVisor runtime option, rate limits, README quickstart, demo script | A stranger can follow the README and run it | ✅ |
 
 ## Deferred
 

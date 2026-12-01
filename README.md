@@ -107,11 +107,44 @@ target repository for each finalization attempt.
 
 Run `bun run stack:up` to apply the settings, then choose the installed repository in **New task**.
 
-### Phase 9 hardening
+### Sign-in with OIDC (e.g. Clerk)
 
-- **TODO (OIDC sign-in)** — Document provider setup, configuration, and the sign-in flow.
-- **TODO (rate limits)** — Document defaults, configuration, and how clients should handle a limit.
-- **TODO (gVisor runtime)** — Document host prerequisites and how to enable and verify the runtime.
+Dev login is for the local stack only: it is off unless `ENABLE_DEV_LOGIN=true`, and the API refuses to
+start with it enabled under `NODE_ENV=production`. For real users, configure an OIDC provider on the API:
+
+- `OIDC_ISSUER`, `OIDC_AUDIENCE` and `OIDC_JWKS_URL` (set all three to enable OIDC), plus `OIDC_ALGORITHM`
+  (default `RS256`) and optionally `OIDC_AUTHORIZED_PARTY` (Clerk's `azp`).
+- With Clerk, create a JWT template with a dedicated audience and use your instance's issuer and JWKS URL.
+- Your front end signs the user in with the provider and posts the token to `POST /v1/auth/oidc`. The API
+  verifies it against the JWKS (issuer, audience, expiry, subject and the pinned algorithm) and sets the
+  normal session cookie. The bundled login page is the dev flow only.
+
+Repository access is deny-by-default for OIDC users: each owner needs an explicit grant for a repository
+and installation. Grants live in the `repo_grants` table and are managed by an operator; the owner ID is
+shown by `GET /v1/me`. Grants are checked when a task is created or retried and again before the
+finalizer publishes, so revoking one stops publication (`repo_grant_revoked`). See
+[ADR 0010](docs/adr/0010-authentication-and-deployment-hardening.md) for the exact SQL.
+
+### Rate limits
+
+| Setting | Default | Over the limit |
+|---|---|---|
+| `API_WRITES_PER_MINUTE` | 60 write requests per owner per minute | `429` with `Retry-After` |
+| `API_SSE_PER_OWNER` | 8 concurrent live streams per owner | `429` with `Retry-After` |
+| `PROXY_MODEL_STAGING_MB` | 256 MiB of model request bodies in flight | `503` with `Retry-After: 1` |
+| `PROXY_GIT_STAGING_MB` | 64 MiB of git upload bodies in flight | `503` with `Retry-After: 1` |
+
+Limits are per process, so with several replicas the effective limit multiplies. Clients should wait for
+`Retry-After` and retry.
+
+### gVisor sandbox runtime
+
+Sandboxes run under Docker's default `runc`. For a stronger kernel boundary, install gVisor and register
+`runsc` with Docker ([Docker docs](https://docs.docker.com/engine/daemon/alternative-runtimes/)), then set
+`SANDBOX_RUNTIME=runsc` for the orchestrator. At startup the orchestrator checks that the runtime is
+registered and launches a network-disabled probe container, and it exits with a clear error if either
+fails, so a misconfigured host never accepts runs. `SANDBOX_DEPLOYMENT_ID` (Compose uses the project name)
+labels each sandbox, so the reaper never touches sandboxes that belong to another deployment on the same host.
 
 ## Development
 
