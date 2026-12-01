@@ -1,4 +1,4 @@
-import { ApiError, CreateTaskResult, Me, RepoList } from "@ca/contracts";
+import { ApiError, CancelResult, CreateTaskResult, Me, RepoList } from "@ca/contracts";
 import { startTestDb, type TestDb } from "@ca/db/testing";
 import { createLogger, createRedis, MemoryBlobStore } from "@ca/server-kit";
 import { startTestRedis, type TestRedis } from "@ca/server-kit/testing";
@@ -129,6 +129,26 @@ it("returns 429 and Retry-After on write bursts for one owner", async () => {
   expect(ApiError.parse(await limited.json()).error).toBe("rate_limited");
   const other = await postTask(second.cookie);
   expect(other.status).toBe(201);
+});
+
+it("allows cancellation and logout with an exhausted write budget", async () => {
+  const { id, cookie } = await login("limited-owner");
+  await grant(id);
+  const task = await postTask(cookie);
+  expect(task.status).toBe(201);
+  const { runId } = CreateTaskResult.parse(await task.json());
+  expect((await postTask(cookie)).status).toBe(201);
+  expect((await postTask(cookie)).status).toBe(429);
+
+  const headers = { cookie };
+  const cancel = await fetch(`${url}/v1/runs/${runId}/cancel`, { method: "POST", headers });
+  expect(cancel.status).toBe(202);
+  expect(CancelResult.parse(await cancel.json())).toEqual({ status: "CANCELLED" });
+
+  const logout = await fetch(`${url}/v1/auth/logout`, { method: "POST", headers });
+  expect(logout.status).toBe(204);
+  expect(logout.headers.get("set-cookie")).toMatch(/^ca_session=;/);
+  expect((await postTask(cookie)).status).toBe(429);
 });
 
 it("shares an SSE cap between dashboard and run streams and frees slots on disconnect", async () => {

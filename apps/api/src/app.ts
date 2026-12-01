@@ -93,6 +93,7 @@ export async function buildApp(deps: ApiDeps): Promise<FastifyInstance> {
   app.register(async (protectedApp) => {
     protectedApp.addHook("onRequest", requireUser(deps.config.sessionSecret));
     protectedApp.addHook("onRequest", async (request, reply) => {
+      if (request.method === "POST" && request.routeOptions.url === "/v1/runs/:id/cancel") return;
       if (["POST", "PUT", "PATCH", "DELETE"].includes(request.method)) {
         return refuseLimitedWrite(reply, limitWrite, authenticatedUser(request).id);
       }

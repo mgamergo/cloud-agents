@@ -2,14 +2,7 @@ import { DevLoginBody, type Me } from "@ca/contracts";
 import type { CookieSerializeOptions } from "@fastify/cookie";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import type { ApiConfig } from "../app.ts";
-import {
-  authenticatedUser,
-  requireUser,
-  SESSION_COOKIE,
-  SESSION_MAX_AGE,
-  signSession,
-  verifySession,
-} from "../auth.ts";
+import { authenticatedUser, requireUser, SESSION_COOKIE, SESSION_MAX_AGE, signSession } from "../auth.ts";
 import { sendError } from "../errors.ts";
 import { refuseLimitedWrite, type WriteLimiter } from "../limits.ts";
 import { oidcVerifier } from "../oidc.ts";
@@ -69,11 +62,7 @@ export function registerAuthRoutes(
     });
   }
 
-  app.post("/v1/auth/logout", async (request, reply) => {
-    if (limitWrite) {
-      const user = await verifySession(sessionSecret, request.cookies[SESSION_COOKIE]);
-      if (user && refuseLimitedWrite(reply, limitWrite, user.id)) return reply;
-    }
+  app.post("/v1/auth/logout", async (_request, reply) => {
     return reply.clearCookie(SESSION_COOKIE, cookieOptions).code(204).send();
   });
 
