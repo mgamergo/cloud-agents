@@ -29,7 +29,8 @@ its own schedule.
 An OIDC owner needs an exact `repo_grants` row for the owner ID, catalog repo name, and installation ID.
 Owner IDs use an `oidc:` prefix followed by the unpadded base64url SHA-256 hash of a JSON array with the
 exact issuer and subject. Use the ID from `GET /v1/me` to manage grants. A separate `dev:` namespace
-and the existing production guard keep the name-only flow limited to deployments that opt in.
+keeps development identities distinct. The name-only flow requires `ENABLE_DEV_LOGIN=true` and
+an explicit `NODE_ENV` of `development` or `test`.
 
 Operators manage grants with Postgres administration. For example, bind the three values in:
 
@@ -40,16 +41,19 @@ DELETE FROM repo_grants WHERE owner_id = $1 AND repo_full_name = $2 AND installa
 
 Postgres makes these changes visible to all replicas without restarts. The API filters `/v1/repos`
 and checks the grant in the task creation or retry transaction. The finalizer checks the live grant when
-starting finalization, before minting a GitHub token, and before pushing or creating a draft PR. A
-revocation observed by the finalizer fails the run with `repo_grant_revoked`. A GitHub operation
-already in flight can still complete. Revocation between a branch push and PR creation can leave the
-branch without a PR, as with other failures after push. Previously queued tasks outside the dev namespace need explicit grants. On a local stack with dev login enabled for both API and orchestrator, the catalog gives dev
-users their existing repo access.
+starting finalization, before minting a GitHub token, before pushing the branch, and before creating
+a draft PR. A revocation observed by the finalizer fails the run with `repo_grant_revoked`. A deletion
+can commit after the last check for a GitHub request, in which case the request can still start or
+complete. To fully revoke access, delete the grant, cancel active runs, wait for any runs already
+finalizing to settle, and close any PR and delete any branch they left behind.
+
+Previously queued tasks outside the dev namespace need explicit grants. On a local stack with dev
+login enabled for both API and orchestrator, the catalog gives dev users their existing repo access.
 
 ## Process budgets
 
 - The API admits 60 authenticated writes per owner in each 60-second window by default. Valid sign-ins
-  and authenticated logout use the same budget as task creation, retry and cancellation.
+  use the same budget as task creation and retry. Logout and run cancellation are exempt.
 - Dashboard and run SSE routes share an eight-connection limit per owner. Closing a connection
   releases its slot. API throttling returns 429 with `Retry-After`.
 - The proxy reserves 64 MiB for each model body (32 MiB body plus a copy) and 16 MiB of temp file space
@@ -73,5 +77,13 @@ runtime also fails startup. Build or pull that image before starting the orchest
 project name by default. Standalone processes default to `cloud-agents`. Use one ID across replicas
 sharing a sandbox fleet and a distinct ID for each independent deployment on the same daemon. The
 provider checks the deployment label on name collisions, lists and ID-based lifecycle calls. The reaper
-uses this scoped provider. Drain runs and remove legacy unlabeled sandboxes before upgrading or
-changing deployment IDs so no unmanaged containers remain.
+uses this scoped provider. It cannot see managed sandboxes without a deployment label or with a
+different deployment ID. Before upgrading to deployment-scoped labels or changing the ID, drain
+active runs and remove the old deployment's managed sandboxes. List them on the Docker host:
+
+```sh
+docker ps -a --filter 'label=ca.managed=true' --format '{{.ID}}\t{{.Names}}\t{{.Label "ca.deployment_id"}}'
+```
+
+The last column is blank for legacy sandboxes. On a shared daemon, verify which containers belong
+to the retiring deployment before removing them.

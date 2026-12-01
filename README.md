@@ -109,8 +109,8 @@ Run `bun run stack:up` to apply the settings, then choose the installed reposito
 
 ### Sign-in with OIDC (e.g. Clerk)
 
-Dev login is for the local stack only: it is off unless `ENABLE_DEV_LOGIN=true`, and the API refuses to
-start with it enabled under `NODE_ENV=production`. For real users, configure an OIDC provider on the API:
+Dev login requires `ENABLE_DEV_LOGIN=true` and an explicit `NODE_ENV` of `development` or `test`.
+For real users, configure an OIDC provider on the API:
 
 - `OIDC_ISSUER`, `OIDC_AUDIENCE` and `OIDC_JWKS_URL` (set all three to enable OIDC), plus `OIDC_ALGORITHM`
   (default `RS256`) and optionally `OIDC_AUTHORIZED_PARTY` (Clerk's `azp`).
@@ -121,8 +121,13 @@ start with it enabled under `NODE_ENV=production`. For real users, configure an 
 
 Repository access is deny-by-default for OIDC users: each owner needs an explicit grant for a repository
 and installation. Grants live in the `repo_grants` table and are managed by an operator; the owner ID is
-shown by `GET /v1/me`. Grants are checked when a task is created or retried and again before the
-finalizer publishes, so revoking one stops publication (`repo_grant_revoked`). See
+shown by `GET /v1/me`. The API checks grants when creating or retrying a task. The finalizer checks
+again before the branch push and before draft PR creation. A finalizer that observes the revocation
+fails the run with `repo_grant_revoked`. A GitHub request can still complete if the deletion commits
+after its last grant check, even as the request is starting.
+
+To fully revoke access, delete the grant, cancel active runs, and let any runs already finalizing
+settle. Then close any PR and delete any branch the runs left behind. See
 [ADR 0010](docs/adr/0010-authentication-and-deployment-hardening.md) for the exact SQL.
 
 ### Rate limits
@@ -134,8 +139,8 @@ finalizer publishes, so revoking one stops publication (`repo_grant_revoked`). S
 | `PROXY_MODEL_STAGING_MB` | 256 MiB of model request bodies in flight | `503` with `Retry-After: 1` |
 | `PROXY_GIT_STAGING_MB` | 64 MiB of git upload bodies in flight | `503` with `Retry-After: 1` |
 
-Limits are per process, so with several replicas the effective limit multiplies. Clients should wait for
-`Retry-After` and retry.
+Logout and run cancellation are exempt from the write limit. Limits are per process, so with several
+replicas the effective limit multiplies. Clients should wait for `Retry-After` and retry.
 
 ### gVisor sandbox runtime
 
@@ -145,6 +150,18 @@ Sandboxes run under Docker's default `runc`. For a stronger kernel boundary, ins
 registered and launches a network-disabled probe container, and it exits with a clear error if either
 fails, so a misconfigured host never accepts runs. `SANDBOX_DEPLOYMENT_ID` (Compose uses the project name)
 labels each sandbox, so the reaper never touches sandboxes that belong to another deployment on the same host.
+
+Before upgrading to deployment-scoped labels or changing `SANDBOX_DEPLOYMENT_ID`, drain active runs
+and remove the old deployment's managed sandboxes. The scoped reaper cannot see sandboxes created
+before the deployment label was added or with a different deployment ID. List managed sandboxes
+and their deployment IDs on the Docker host:
+
+```sh
+docker ps -a --filter 'label=ca.managed=true' --format '{{.ID}}\t{{.Names}}\t{{.Label "ca.deployment_id"}}'
+```
+
+A blank deployment ID identifies a legacy sandbox. Verify which containers belong to the retiring
+deployment before removing them, especially on a shared daemon.
 
 ## Development
 
@@ -160,9 +177,10 @@ Run commands from the repository root after `bun install`.
 | `node scripts/chaos-stack.ts` | Recovery checks that interrupt services and sandboxes | Disposable, running mock Compose stack |
 | `bun run demo` | Narrated run, cancellation, and mock draft verification | Running mock Compose stack |
 
-`bun run check` runs lint, typecheck, and unit tests together. For host-side development,
-`bun run infra:up` starts Postgres, Redis, and S3. See [.env.example](.env.example) for host
-service settings.
+`bun run check` runs lint, typecheck, and unit tests together. For `bun run dev:web`, Vite proxies
+API requests to port 3001 by default. Use the local Compose API or start the host services with
+`bun run infra:up` and run the API with `NODE_ENV=development` and `ENABLE_DEV_LOGIN=true`. Both
+settings are in the host environment template. [.env.example](.env.example)
 
 ## Repository layout
 
