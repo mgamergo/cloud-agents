@@ -4,7 +4,7 @@ import type { BlobStore, Logger } from "@ca/server-kit";
 import { FinalizeError } from "./finalize-errors.ts";
 import { resultBranch, withResultCommit } from "./finalize-git.ts";
 import type { Github } from "./github.ts";
-import { checkPatch } from "./policy.ts";
+import { checkPatch, checkPullRequestText } from "./policy.ts";
 import { parseTranscript, reconcileTranscript } from "./transcript.ts";
 
 type Deps = { pool: Pool; blobs: BlobStore; github: Github; log: Logger; webUrl: string };
@@ -79,10 +79,6 @@ export class Finalizer {
           token,
         },
         async ({ paths, push }) => {
-          const existing = await github.find(spec.repo, token, { head, base });
-          if (existing) return existing;
-          await push(canWrite);
-          await canWrite();
           const summary = run.summary?.trim() || "Apply agent changes";
           const title = `[agent] ${summary.split(/\r?\n/, 1)[0]}`.slice(0, 200);
           const files = paths
@@ -98,6 +94,12 @@ export class Finalizer {
             files,
             `[Run transcript](${webUrl}/runs/${runId}) · Cost: $${costUsd(run).toFixed(4)}`,
           ].join("\n\n");
+          checkPullRequestText(`${title}\n${body}`);
+          // Always reconcile the branch first: an existing PR only counts if its head is still our commit.
+          await push(canWrite);
+          const existing = await github.find(spec.repo, token, { head, base });
+          if (existing) return existing;
+          await canWrite();
           return github.create(spec.repo, token, { head, base, title, body });
         },
       );

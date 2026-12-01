@@ -16,11 +16,23 @@ export function checkPatch(patch: string): void {
   if (Buffer.byteLength(patch) > MAX_PATCH_BYTES) {
     throw new FinalizeError("diff_too_large", "Patch exceeds 5 MiB");
   }
-  // The compressed patch size does not bound the memory Git allocates for a binary hunk.
-  for (const match of patch.matchAll(/^(?:literal|delta) (\d+)$/gm)) {
-    if (Number(match[1]) > MAX_PATCH_BYTES) {
+  // The compressed patch size does not bound the memory Git allocates for a binary hunk. Git parses the
+  // size with strtoul, which also accepts forms like "+N" or trailing text, so anything but digits is refused.
+  for (const match of patch.matchAll(/^(?:literal|delta) (.*)$/gm)) {
+    const size = match[1] ?? "";
+    if (!/^\d+$/.test(size)) {
+      throw new FinalizeError("policy_binary_limit", "A binary patch hunk has a malformed size");
+    }
+    if (Number(size) > MAX_PATCH_BYTES) {
       throw new FinalizeError("policy_binary_limit", "A binary patch hunk exceeds 5 MiB");
     }
+  }
+}
+
+/** Rejects pull request text (task prompt, agent summary) that carries a possible credential. */
+export function checkPullRequestText(text: string): void {
+  if (CREDENTIALS.some((pattern) => pattern.test(text))) {
+    throw new FinalizeError("policy_secret_detected", "Pull request text contains a possible credential");
   }
 }
 

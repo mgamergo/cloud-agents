@@ -4,7 +4,13 @@ import { describe, expect, it } from "vitest";
 import { githubError, gitRemoteError } from "./finalize-errors.ts";
 import { resultBranch } from "./finalize-git.ts";
 import { appCredential, repoParts } from "./github.ts";
-import { checkPatch, checkStaged, MAX_BINARY_FILES, MAX_PATCH_BYTES } from "./policy.ts";
+import {
+  checkPatch,
+  checkPullRequestText,
+  checkStaged,
+  MAX_BINARY_FILES,
+  MAX_PATCH_BYTES,
+} from "./policy.ts";
 import { parseTranscript } from "./transcript.ts";
 
 const run = "1092327b-66e5-45ce-81b2-c7ad7e6004a0";
@@ -36,6 +42,22 @@ describe("publish policy", () => {
     );
     expect(() => checkStaged(["src/a"], 0, `-${token}\n+return 1;`)).not.toThrow();
     expect(() => checkStaged(["src/a"], 0, '+  "api_key": "a-long-placeholder-value"')).toThrow(
+      expect.objectContaining({ code: "policy_secret_detected" }),
+    );
+  });
+
+  it.each(["literal +6000000", "delta  1", "literal 12abc", "literal 1 trailing"])(
+    "rejects the binary hunk header %j that Git would still parse",
+    (header) => {
+      expect(() => checkPatch(`GIT binary patch\n${header}\n`)).toThrow(
+        expect.objectContaining({ code: "policy_binary_limit" }),
+      );
+    },
+  );
+
+  it("rejects pull request text carrying a possible credential", () => {
+    expect(() => checkPullRequestText("Fix the test")).not.toThrow();
+    expect(() => checkPullRequestText(`Use key AKIA${"A".repeat(16)} for this`)).toThrow(
       expect.objectContaining({ code: "policy_secret_detected" }),
     );
   });
