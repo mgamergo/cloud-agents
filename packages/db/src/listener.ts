@@ -1,5 +1,7 @@
 import pg from "pg";
 
+const STOP_TIMEOUT_MS = 3000;
+
 type ListenerLog = {
   warn(fields: object, message: string): void;
   info(fields: object, message: string): void;
@@ -81,6 +83,15 @@ export class PostgresListener {
     clearTimeout(this.reconnectTimer);
     const client = this.client;
     this.client = undefined;
-    await client?.end();
+    if (!client) return;
+    // end() waits for the server to close its side, which an unresponsive server never does.
+    const deadline = setTimeout(() => client.connection.stream.destroy(), STOP_TIMEOUT_MS);
+    try {
+      await client.end();
+    } catch {
+      // A destroyed socket rejects end(); the connection is gone either way.
+    } finally {
+      clearTimeout(deadline);
+    }
   }
 }

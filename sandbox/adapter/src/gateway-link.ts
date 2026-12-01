@@ -98,8 +98,11 @@ export class GatewayLink implements Link {
           body,
           signal: AbortSignal.any([this.cancelled, AbortSignal.timeout(30_000)]),
         });
-        // The timeout also covers the body, so a stalled or dropped body read is retried like a failed request.
-        text = await response.text();
+        // The timeout also covers the body. A stalled body is retried only where the status itself would be.
+        text = await response.text().catch((error: unknown) => {
+          if (response.status === 200 || (response.status >= 500 && response.status <= 599)) throw error;
+          return "";
+        });
       } catch (error) {
         if (lastAttempt || this.cancelled.aborted) throw error;
         continue;
