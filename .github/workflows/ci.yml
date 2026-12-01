@@ -69,3 +69,20 @@ jobs:
           grep -q '"changedFiles":\["src/math.js"\]' events.jsonl
           # The last test run inside the sandbox must pass.
           grep '"tool.result"' events.jsonl | tail -1 | grep -q 'fail 0'
+
+  stack-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - run: bun install --frozen-lockfile
+      - run: bun run stack:up
+      - run: bun run smoke
+      - if: failure()
+        run: docker compose -f infra/docker-compose.yml logs --tail 200

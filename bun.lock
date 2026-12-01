@@ -49,6 +49,13 @@
         "@types/ws": "8.18.2",
       },
     },
+    "apps/github-mock": {
+      "name": "@ca/github-mock",
+      "version": "0.0.0",
+      "dependencies": {
+        "zod": "4.6.7",
+      },
+    },
     "apps/orchestrator": {
       "name": "@ca/orchestrator",
       "version": "0.0.0",
@@ -78,6 +85,21 @@
       "devDependencies": {
         "@testcontainers/postgresql": "12.2.2",
         "@testcontainers/redis": "12.2.2",
+      },
+    },
+    "apps/proxy": {
+      "name": "@ca/proxy",
+      "version": "0.0.0",
+      "dependencies": {
+        "@ca/contracts": "workspace:*",
+        "@ca/db": "workspace:*",
+        "@ca/mock-model": "workspace:*",
+        "@ca/server-kit": "workspace:*",
+        "zod": "4.6.7",
+      },
+      "devDependencies": {
+        "@anthropic-ai/sdk": "1.14.0",
+        "@testcontainers/postgresql": "12.2.2",
       },
     },
     "apps/web": {
@@ -268,11 +290,15 @@
 
     "@ca/gateway": ["@ca/gateway@workspace:apps/gateway"],
 
+    "@ca/github-mock": ["@ca/github-mock@workspace:apps/github-mock"],
+
     "@ca/mock-model": ["@ca/mock-model@workspace:packages/mock-model"],
 
     "@ca/orchestrator": ["@ca/orchestrator@workspace:apps/orchestrator"],
 
     "@ca/persistor": ["@ca/persistor@workspace:apps/persistor"],
+
+    "@ca/proxy": ["@ca/proxy@workspace:apps/proxy"],
 
     "@ca/sandbox-provider": ["@ca/sandbox-provider@workspace:packages/sandbox-provider"],
 

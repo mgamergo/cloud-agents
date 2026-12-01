@@ -1,6 +1,21 @@
 # Local stack. `bun run infra:up` starts only the data stores (for running services on the host);
-# `bun run stack:up` builds and starts everything. Services are added here phase by phase.
+# `bun run stack:up` builds and starts everything.
 name: cloud-agents
+
+x-node: &node
+  build: { context: .., dockerfile: infra/service.Dockerfile }
+  image: cloud-agents/service:dev
+
+x-node-env: &node-env
+  DATABASE_URL: postgres://agents:agents@postgres:5432/agents
+
+x-s3-env: &s3-env
+  S3_ENDPOINT: http://s3:8333
+  S3_PUBLIC_ENDPOINT: http://127.0.0.1:8333
+  S3_REGION: us-east-1
+  S3_BUCKET: cloud-agents
+  S3_ACCESS_KEY_ID: agents
+  S3_SECRET_ACCESS_KEY: agents-secret
 
 services:
   postgres:
@@ -12,7 +27,7 @@ services:
     ports: ["127.0.0.1:5432:5432"]
     volumes: [pgdata:/var/lib/postgresql]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U agents"]
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "agents", "-d", "agents"]
       interval: 2s
       timeout: 3s
       retries: 30
@@ -41,7 +56,136 @@ services:
       - s3data:/data
       - ./s3.json:/etc/seaweedfs/s3.json:ro
 
+  migrate:
+    <<: *node
+    command: ["node", "packages/db/src/migrate-cli.ts"]
+    environment: *node-env
+    restart: "no"
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  api:
+    <<: *node
+    command: ["node", "apps/api/src/main.ts"]
+    ports: ["127.0.0.1:3001:3001"]
+    environment:
+      <<: [*node-env, *s3-env]
+      REDIS_URL: &redis-url redis://redis:6379
+      SESSION_SECRET: ${SESSION_SECRET:-dev-session-secret-change-me-0123456789}
+      DEV_REPOS: acme/sample-repo:1:main
+      # Local stack only: the smoke test and the web UI sign in by name. The API refuses dev login in production.
+      NODE_ENV: development
+      ENABLE_DEV_LOGIN: "true"
+    depends_on: &app-deps
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+      s3: { condition: service_started }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  gateway:
+    <<: *node
+    command: ["node", "apps/gateway/src/main.ts"]
+    environment:
+      <<: [*node-env, *s3-env]
+      REDIS_URL: *redis-url
+      RUN_TOKEN_SECRET: &run-token-secret ${RUN_TOKEN_SECRET:-dev-run-token-secret-change-me-0123456789}
+    depends_on: *app-deps
+    networks: [default, sandboxes]
+    healthcheck: &internal-healthcheck
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  persistor:
+    <<: *node
+    command: ["node", "apps/persistor/src/main.ts"]
+    environment:
+      <<: *node-env
+      REDIS_URL: *redis-url
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+
+  proxy:
+    <<: *node
+    command: ["node", "apps/proxy/src/main.ts"]
+    environment:
+      <<: *node-env
+      RUN_TOKEN_SECRET: *run-token-secret
+      MODEL_MODE: ${MODEL_MODE:-mock}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      GIT_UPSTREAM: http://github-mock:8090
+    networks: [default, sandboxes]
+    healthcheck: *internal-healthcheck
+
+  github-mock:
+    <<: *node
+    command: ["node", "apps/github-mock/src/main.ts"]
+    environment:
+      REPOS_DIR: /repos
+      FIXTURES_DIR: /app/fixtures
+    volumes: [gitrepos:/repos]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8090/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  orchestrator:
+    <<: *node
+    command: ["node", "apps/orchestrator/src/main.ts"]
+    # The root-equivalent Docker socket is mounted only in the trusted orchestrator.
+    user: root
+    volumes: [/var/run/docker.sock:/var/run/docker.sock]
+    environment:
+      <<: *node-env
+      RUN_TOKEN_SECRET: *run-token-secret
+      SANDBOX_IMAGE: cloud-agents/sandbox:dev
+      SANDBOX_NETWORK: cloud-agents_sandboxes
+      SANDBOX_GATEWAY_URL: ws://gateway:8080
+      SANDBOX_LLM_BASE_URL: http://proxy:8080/llm
+      SANDBOX_GIT_BASE_URL: http://proxy:8080/git
+      SANDBOX_CPU: "1"
+      SANDBOX_MEMORY_MB: "2048"
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      gateway: { condition: service_healthy }
+      proxy: { condition: service_healthy }
+      github-mock: { condition: service_healthy }
+
+  web:
+    image: caddy:2.10-alpine
+    ports: ["127.0.0.1:8000:8000"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ../apps/web/dist:/srv:ro
+    depends_on:
+      api: { condition: service_healthy }
+
+  sandbox-image:
+    build: { context: .., dockerfile: sandbox/image/Dockerfile }
+    image: cloud-agents/sandbox:dev
+    profiles: [images]
+
+networks:
+  default: {}
+  # Docker gives sandboxes no route out. Only the proxy and gateway are attached as services.
+  sandboxes:
+    name: cloud-agents_sandboxes
+    internal: true
+    driver_opts:
+      # Engine 28.0.0+ can leave the bridge without a host address.
+      # https://docs.docker.com/engine/release-notes/28/#2800
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+      com.docker.network.bridge.gateway_mode_ipv6: isolated
+
 volumes:
   pgdata: {}
   redisdata: {}
   s3data: {}
+  gitrepos: {}

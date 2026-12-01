@@ -2,9 +2,10 @@
 **/dist
 .git
 study
-docs
+docs/guide
 AGENTS.md
 CLAUDE.md
 .env
 .env.*
+**/.env*
 infra/secrets
