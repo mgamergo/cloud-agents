@@ -10,8 +10,14 @@ const pool = createPool(env.DATABASE_URL, {
   application: "api",
   onError: (err) => log.error({ err }, "postgres idle client error"),
 });
+const shutdown = onShutdown(log);
+shutdown.add(() => pool.end());
 await migrate(pool);
+if (shutdown.stopping) process.exit(0);
 const redis = createRedis(env.REDIS_URL, "api");
+shutdown.add(() => {
+  redis.disconnect();
+});
 const blobs = new S3BlobStore({
   endpoint: env.S3_ENDPOINT,
   publicEndpoint: env.S3_PUBLIC_ENDPOINT,
@@ -21,6 +27,7 @@ const blobs = new S3BlobStore({
   secretAccessKey: env.S3_SECRET_ACCESS_KEY,
 });
 await blobs.ensureBucket();
+if (shutdown.stopping) process.exit(0);
 const app = await buildApp({
   pool,
   databaseUrl: env.DATABASE_URL,
@@ -35,9 +42,5 @@ const app = await buildApp({
     devRepos: env.DEV_REPOS,
   },
 });
-await app.listen({ port: env.PORT, host: "0.0.0.0" });
-onShutdown(log).add(async () => {
-  await app.close();
-  redis.disconnect();
-  await pool.end();
-});
+shutdown.add(() => app.close());
+if (!shutdown.stopping) await app.listen({ port: env.PORT, host: "0.0.0.0" });

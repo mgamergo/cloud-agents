@@ -95,9 +95,10 @@ export class GatewayLink implements Link {
           method: "PUT",
           headers: { authorization: `Bearer ${token}`, "content-type": "text/plain" },
           body,
+          signal: AbortSignal.any([this.cancelled, AbortSignal.timeout(30_000)]),
         });
       } catch (error) {
-        if (lastAttempt) throw error;
+        if (lastAttempt || this.cancelled.aborted) throw error;
         continue;
       }
       if (response.status === 200) return ArtifactResponse.parse(await response.json()).key;

@@ -14,7 +14,7 @@ import {
   signRunToken,
 } from "@ca/server-kit";
 import { startTestRedis, type TestRedis } from "@ca/server-kit/testing";
-import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { cancelledAmong, createGateway, type Gateway } from "./gateway.ts";
 import { ProgressTracker } from "./progress.ts";
@@ -264,6 +264,8 @@ it("done moves the run to FINALIZING once", async () => {
     transcriptKey: objectKeys.transcript(runId),
     lastSeq: 0,
   } satisfies SandboxToGateway;
+  await blobs.put(done.diffKey, "patch");
+  await blobs.put(done.transcriptKey, "");
   client.send(done);
   await client.next("done.ack");
   expect((await client.closed).code).toBe(1000);
@@ -384,6 +386,7 @@ it("never advertises the adapter's claimed lastSeq as stored", async () => {
   const { client } = await hello(token, runId);
   client.send({ type: "event", event: ev(runId, 1) });
   await client.next("ack");
+  await blobs.put(objectKeys.transcript(runId), "");
   // The adapter claims 50 events, but only seq 1 ever reached Redis.
   client.send({
     type: "done",
@@ -410,4 +413,51 @@ it("ignores events queued behind a terminal message", async () => {
   await client.next("done.ack");
   await client.closed;
   expect(await cache.redis.xlen(keys.runEvents(runId))).toBe(0);
+});
+
+it("replays done only after both immutable artifact writes have completed", async () => {
+  const { runId, token } = await provisioningRun();
+  const { client } = await hello(token, runId);
+  const done = {
+    type: "done",
+    summary: "ready",
+    changedFiles: ["a.ts"],
+    baseSha: "abc",
+    diffKey: objectKeys.diff(runId),
+    transcriptKey: objectKeys.transcript(runId),
+    lastSeq: 0,
+  } satisfies SandboxToGateway;
+  let storeDiff: () => void = () => {};
+  const pending = new Promise<void>((resolve) => {
+    storeDiff = resolve;
+  });
+  const write = blobs.putIfAbsent.bind(blobs);
+  const spy = vi.spyOn(blobs, "putIfAbsent").mockImplementation(async (...args) => {
+    await pending;
+    return write(...args);
+  });
+  const uploading = fetch(`http://127.0.0.1:${port}/v1/runs/${runId}/artifacts/diff`, {
+    method: "PUT",
+    headers: { authorization: `Bearer ${token}` },
+    body: "patch bytes",
+  });
+  try {
+    await blobs.put(done.transcriptKey, "");
+    await expect.poll(() => spy.mock.calls.length).toBe(1);
+    client.send(done);
+    expect((await client.closed).code).toBe(1011);
+    expect(client.messages.some(({ type }) => type === "done.ack")).toBe(false);
+    expect((await getRun(db.pool, runId))?.status).toBe("RUNNING");
+
+    storeDiff();
+    expect((await uploading).status).toBe(200);
+    const reconnected = await hello(token, runId);
+    reconnected.client.send(done);
+    await reconnected.client.next("done.ack");
+    expect(await getRun(db.pool, runId)).toMatchObject({ status: "FINALIZING", diffObjectKey: done.diffKey });
+  } finally {
+    storeDiff();
+    await uploading.catch(() => {});
+    spy.mockRestore();
+  }
 });

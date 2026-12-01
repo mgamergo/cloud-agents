@@ -22,6 +22,11 @@ const pool = createPool(env.DATABASE_URL, {
   onError: (err) => log.error({ err }, "postgres idle client error"),
 });
 const redis = createRedis(env.REDIS_URL, "gateway");
+const shutdown = onShutdown(log);
+shutdown.add(() => pool.end());
+shutdown.add(() => {
+  redis.disconnect();
+});
 const blobs = new S3BlobStore({
   endpoint: env.S3_ENDPOINT,
   publicEndpoint: env.S3_PUBLIC_ENDPOINT,
@@ -31,6 +36,7 @@ const blobs = new S3BlobStore({
   secretAccessKey: env.S3_SECRET_ACCESS_KEY,
 });
 await blobs.ensureBucket();
+if (shutdown.stopping) process.exit(0);
 const gateway = await createGateway({
   pool,
   databaseUrl: env.DATABASE_URL,
@@ -39,10 +45,8 @@ const gateway = await createGateway({
   log,
   tokenSecret: env.RUN_TOKEN_SECRET,
 });
-const port = await gateway.listen(env.PORT);
-log.info({ port }, "gateway listening");
-onShutdown(log).add(async () => {
-  await gateway.close();
-  redis.disconnect();
-  await pool.end();
-});
+shutdown.add(() => gateway.close());
+if (!shutdown.stopping) {
+  const port = await gateway.listen(env.PORT);
+  log.info({ port }, "gateway listening");
+}

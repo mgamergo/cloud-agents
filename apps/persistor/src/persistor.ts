@@ -151,7 +151,7 @@ export class Persistor {
     while (!signal.aborted) {
       try {
         await this.readOnce();
-        if (Date.now() - lastReclaim >= this.options.claimEveryMs) {
+        if (!signal.aborted && Date.now() - lastReclaim >= this.options.claimEveryMs) {
           await this.reclaimOnce();
           lastReclaim = Date.now();
         }

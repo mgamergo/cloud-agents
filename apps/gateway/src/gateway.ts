@@ -1,8 +1,10 @@
 import { createServer, type Server } from "node:http";
+import { setTimeout as delay } from "node:timers/promises";
 import { CloseCode, type GatewayToSandbox, type RunStatus } from "@ca/contracts";
 import { getRun, type Pool } from "@ca/db";
 import {
   type BlobStore,
+  drainHttp,
   extractToken,
   type Logger,
   type Redis,
@@ -38,7 +40,7 @@ export async function cancelledAmong(pool: Pool, runIds: string[]): Promise<stri
 
 /** Serves sandbox WebSockets, artifact uploads, and the health endpoint. */
 export async function createGateway(deps: GatewayDeps): Promise<Gateway> {
-  const { pool, databaseUrl, redis, log, tokenSecret } = deps;
+  const { pool, databaseUrl, redis, blobs, log, tokenSecret } = deps;
   const progress = new ProgressTracker(pool, log, deps.progressEveryMs ?? 2000);
   progress.start();
 
@@ -77,6 +79,10 @@ export async function createGateway(deps: GatewayDeps): Promise<Gateway> {
 
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
   const server = createServer(async (req, res) => {
+    if (closing) {
+      res.writeHead(503, { connection: "close" }).end();
+      return;
+    }
     try {
       if (req.method === "GET" && req.url === "/healthz") {
         res.writeHead(200, { "content-type": "application/json" });
@@ -96,7 +102,7 @@ export async function createGateway(deps: GatewayDeps): Promise<Gateway> {
   });
 
   server.on("upgrade", async (req, socket, head) => {
-    if (req.url?.split("?", 1)[0] !== "/v1/sandbox") {
+    if (closing || req.url?.split("?", 1)[0] !== "/v1/sandbox") {
       socket.destroy();
       return;
     }
@@ -119,6 +125,10 @@ export async function createGateway(deps: GatewayDeps): Promise<Gateway> {
       } catch (err) {
         if (!(err instanceof RunTokenError)) throw err;
       }
+      if (closing || socket.destroyed) {
+        socket.destroy();
+        return;
+      }
       wss.handleUpgrade(req, socket, head, (ws) => {
         ws.on("error", (err) => log.warn({ err, runId }, "sandbox socket error"));
         if (runId === undefined) {
@@ -132,9 +142,9 @@ export async function createGateway(deps: GatewayDeps): Promise<Gateway> {
           ws.close(CloseCode.Rejected, rejectReason);
           return;
         }
-        const connection = new SandboxConnection(ws, runId, { pool, redis, log, progress });
+        const connection = new SandboxConnection(ws, runId, { pool, redis, blobs, log, progress });
         connections.add(connection);
-        ws.on("close", () => connections.delete(connection));
+        ws.on("close", () => void connection.close().finally(() => connections.delete(connection)));
       });
     } catch (err) {
       log.error({ err }, "sandbox upgrade failed");
@@ -159,17 +169,17 @@ export async function createGateway(deps: GatewayDeps): Promise<Gateway> {
     },
     async close() {
       closing = true;
-      for (const ws of wss.clients) ws.terminate();
-      wss.close();
-      await progress.stop();
-      await cancels.stop();
-      server.closeAllConnections();
-      await new Promise<void>((resolve, reject) => {
-        server.close((err) => {
-          if (err) reject(err);
-          else resolve();
-        });
+      const timer = new AbortController();
+      const sockets = Promise.race([
+        Promise.allSettled([...connections].map((connection) => connection.close())),
+        delay(8_000, undefined, { signal: timer.signal }),
+      ]).finally(() => {
+        timer.abort();
+        for (const ws of wss.clients) ws.terminate();
+        wss.close();
       });
+      await Promise.all([drainHttp(server), sockets, cancels.stop()]);
+      await progress.stop();
     },
   };
 }

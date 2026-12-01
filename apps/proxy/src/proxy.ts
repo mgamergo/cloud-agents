@@ -5,7 +5,7 @@ import type { ProxyConfig } from "./config.ts";
 import { handleGit } from "./git.ts";
 import { handleLlm, type ModelCall } from "./llm.ts";
 
-// Allow for Postgres's 5-second connection timeout within Compose's default 10-second stop grace period.
+// Allow for Postgres's 5-second connection timeout after aborting upstream model streams.
 const MODEL_DRAIN_TIMEOUT_MS = 8_000;
 
 /** Shared dependencies of the proxy routes. */
@@ -19,6 +19,10 @@ export function createProxy(deps: ProxyDeps): Proxy {
   const modelCalls = new Map<ModelCall, Promise<void>>();
   let closing: Promise<void> | undefined;
   const server = createServer(async (req, res) => {
+    if (closing) {
+      res.writeHead(503, { connection: "close" }).end();
+      return;
+    }
     const path = req.url?.split("?", 1)[0] ?? "";
     try {
       if (req.method === "GET" && path === "/healthz") {

@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { link, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
@@ -61,7 +61,9 @@ function equalSecret(actual: string | undefined, expected: string): boolean {
 }
 
 export function githubRest(reposDir: string, appCredential: string) {
-  const tokens = new Map<string, { repo: string; expires: number }>();
+  const Grant = z.object({ repo: z.string(), expires: z.number().int() });
+  const signature = (payload: string) =>
+    createHmac("sha256", appCredential).update(payload).digest("base64url");
   function authorized(header: string | undefined, repo: string, basic = false): boolean {
     let token: string | undefined;
     if (basic && header?.startsWith("Basic ")) {
@@ -70,8 +72,14 @@ export function githubRest(reposDir: string, appCredential: string) {
     } else if (!basic && header?.startsWith("Bearer ")) {
       token = header.slice(7);
     }
-    const grant = token ? tokens.get(token) : undefined;
-    return grant !== undefined && grant.expires > Date.now() && grant.repo === repo;
+    const [payload, mac, extra] = token?.split(".") ?? [];
+    if (!payload || !mac || extra !== undefined || !equalSecret(mac, signature(payload))) return false;
+    try {
+      const grant = Grant.parse(JSON.parse(Buffer.from(payload, "base64url").toString("utf8")));
+      return grant.expires > Date.now() && grant.repo === repo;
+    } catch {
+      return false;
+    }
   }
 
   async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
@@ -84,11 +92,9 @@ export function githubRest(reposDir: string, appCredential: string) {
       const repo = `acme/${body.data.repositories[0]}`;
       const bare = await stat(join(reposDir, `${repo}.git`)).catch(() => null);
       if (!bare?.isDirectory()) return respond(res, 404, { message: "Repository not installed" });
-      const token = randomBytes(32).toString("hex");
-      const now = Date.now();
-      for (const [value, grant] of tokens) if (grant.expires <= now) tokens.delete(value);
-      const expires = now + 3600_000;
-      tokens.set(token, { repo, expires });
+      const expires = Date.now() + 3600_000;
+      const payload = Buffer.from(JSON.stringify({ repo, expires })).toString("base64url");
+      const token = `${payload}.${signature(payload)}`;
       return respond(res, 201, { token, expires_at: new Date(expires).toISOString() });
     }
 
