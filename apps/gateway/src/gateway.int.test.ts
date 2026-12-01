@@ -187,6 +187,21 @@ it("resumes after a reconnect with ackedUpTo", async () => {
   expect((await getRun(db.pool, runId))?.status).toBe("RUNNING");
 });
 
+it("acks a resent event without adding a duplicate to the live stream", async () => {
+  const { runId, token } = await provisioningRun();
+  const { client } = await hello(token, runId);
+  for (const seq of [1, 2, 3]) client.send({ type: "event", event: ev(runId, seq) });
+  for (const seq of [1, 2, 3]) expect((await client.next("ack")).upTo).toBe(seq);
+  client.ws.close();
+  await client.closed;
+
+  const again = await hello(token, runId);
+  expect(again.welcome.ackedUpTo).toBe(3);
+  again.client.send({ type: "event", event: ev(runId, 2) });
+  expect((await again.client.next("ack")).upTo).toBe(3);
+  expect(await cache.redis.xlen(keys.runEvents(runId))).toBe(3);
+});
+
 it("rejects a bad token and a finished run", async () => {
   const { runId } = await provisioningRun();
   const expires = new Date(Date.now() + 600_000);

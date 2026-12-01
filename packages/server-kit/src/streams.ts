@@ -6,8 +6,9 @@ export { Redis };
 /**
  * Two streams (see docs/adr/0005):
  *
- * - `run:{id}:events`  every event of one run, ephemeral deltas included. A capped log that live viewers
- *                      tail with XREAD. Trimmed to ~5000 entries and expired a day after the run ends.
+ * - `run:{id}:live`    a capped log of run events that live viewers tail with XREAD. Entry IDs are seqs.
+ *                      No deployment used the v1 key, so there is no migration. Local Redis can be reset
+ *                      with `bun run infra:down -- -v`.
  * - `persist:{shard}`  persistable events of every run, sharded by run id. A work queue drained by the
  *                      persistor consumer group. Never trimmed by length (that would drop unprocessed
  *                      work); the persistor deletes entries after acking them.
@@ -23,7 +24,7 @@ export const PERSIST_DLQ = "persist:dlq";
 export const RUN_STREAM_MAXLEN = 5000;
 
 export const keys = {
-  runEvents: (runId: string) => `run:${runId}:events`,
+  runEvents: (runId: string) => `run:${runId}:live`,
   persist: (shard: number) => `persist:${shard}`,
   allPersist: () => Array.from({ length: PERSIST_SHARDS }, (_, i) => `persist:${i}`),
 } as const;
@@ -52,35 +53,41 @@ export function createRedis(url: string, name: string): Redis {
  * covers persistable events accepted for persistence. If the second write fails, the adapter
  * resends the unacked event and Postgres ignores the duplicate. The two writes take two round trips
  * and avoid a cross-slot MULTI in Redis Cluster. Ephemeral events only go to the live stream.
+ *
+ * The gateway processes each socket in order, acks after storage, and stops on write failure. The adapter
+ * resends unacked persistable events in order before sending new ones, so an ID at or below the stream
+ * top is already stored for those events.
+ * Ephemeral `message.delta` events are best-effort. The adapter never resends them, and a delta whose
+ * first write arrives after a higher seq on a new socket is rejected as a duplicate. The persisted
+ * `message` carries the authoritative text if a fragment of the typing animation is lost.
  */
 export async function appendEvent(redis: Redis, ev: RunEvent): Promise<void> {
   const data = JSON.stringify(ev);
   if (!ev.ephemeral) await redis.xadd(keys.persist(shardOf(ev.runId)), "*", "data", data);
-  await redis.xadd(
-    keys.runEvents(ev.runId),
-    "MAXLEN",
-    "~",
-    RUN_STREAM_MAXLEN,
-    "*",
-    "seq",
-    String(ev.seq),
-    "data",
-    data,
-  );
+  try {
+    await redis.xadd(
+      keys.runEvents(ev.runId),
+      "MAXLEN",
+      "~",
+      RUN_STREAM_MAXLEN,
+      `${ev.seq}-0`,
+      "seq",
+      String(ev.seq),
+      "data",
+      data,
+    );
+  } catch (err) {
+    if (!(err instanceof Error && err.message.includes("equal or smaller than the target stream top item"))) {
+      throw err;
+    }
+  }
 }
 
-/**
- * The highest seq among a run's most recent live-stream entries, or 0. Not simply the last entry: a resent
- * or late event can be appended after a higher one, so the newest entry is not always the highest seq.
- */
-export async function lastStreamSeq(redis: Redis, runId: string, window = 200): Promise<number> {
-  const entries = await redis.xrevrange(keys.runEvents(runId), "+", "-", "COUNT", window);
-  let max = 0;
-  for (const [, fields] of entries) {
-    const i = fields.indexOf("seq");
-    if (i >= 0) max = Math.max(max, Number(fields[i + 1]));
-  }
-  return max;
+/** The newest live entry ID holds the highest stored seq. An empty stream has seq 0. */
+export async function lastStreamSeq(redis: Redis, runId: string): Promise<number> {
+  const entries = await redis.xrevrange(keys.runEvents(runId), "+", "-", "COUNT", 1);
+  const id = entries[0]?.[0];
+  return id && /^\d+-0$/.test(id) ? Number(id.slice(0, -2)) : 0;
 }
 
 /** Parses the `data` field of a stream entry. Returns null for a malformed entry. */

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { RunEvent } from "./events.ts";
 import { ErrorCode, RunStatus } from "./status.ts";
 
 /** `owner/name`, as GitHub writes it. */
@@ -85,3 +86,34 @@ export const RepoList = z.object({
   items: z.array(z.object({ fullName: z.string(), defaultBranch: z.string() })),
 });
 export type RepoList = z.infer<typeof RepoList>;
+
+export const DevLoginBody = z.object({
+  name: z
+    .string()
+    .trim()
+    .regex(/^[A-Za-z0-9 ._-]{1,64}$/, "use letters, digits, spaces, dot, dash or underscore"),
+});
+export type DevLoginBody = z.infer<typeof DevLoginBody>;
+
+/** A page of persisted transcript events, oldest first. `nextAfter` is null on the last page. */
+export const RunEventPage = z.object({ items: z.array(RunEvent), nextAfter: z.number().nullable() });
+export type RunEventPage = z.infer<typeof RunEventPage>;
+
+export const CancelResult = z.object({ status: RunStatus });
+export type CancelResult = z.infer<typeof CancelResult>;
+
+export const RetryResult = z.object({ runId: z.uuid() });
+export type RetryResult = z.infer<typeof RetryResult>;
+
+/**
+ * Server-sent events. Per run (`GET /v1/runs/:id/stream`): `run-event` (id: seq, data: RunEvent), `status`
+ * (data: StatusChange), `end` (data: {}; the run is terminal and the stream is drained). Dashboard
+ * (`GET /v1/stream/runs`): `status` (data: StatusChange), a snapshot of active runs first, then changes,
+ * and `dashboard-resync` (data: {}; refetch tasks after the status listener reconnects).
+ */
+export const SSE_EVENTS = {
+  runEvent: "run-event",
+  status: "status",
+  end: "end",
+  dashboardResync: "dashboard-resync",
+} as const;

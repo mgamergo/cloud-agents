@@ -21,7 +21,9 @@ The sandbox is untrusted and holds no database or Redis credentials.
    the gateway acks it. It resends unacked events after every reconnect.
 3. **For persistable events, the gateway writes the persist stream first, then the live stream, then acks.**
    - `persist:{hash(run) % 8}` shards persistable events from all runs. A consumer group drains each shard.
-   - `run:{id}:events` holds every event of one run for live viewers (`XREAD`), capped by `MAXLEN ~ 5000`.
+   - `run:{id}:live` holds every event of one run for live viewers (`XREAD`), capped by `MAXLEN ~ 5000`.
+     Its entry IDs are `<seq>-0`, unique and ascending by construction. See
+     [`packages/server-kit/src/streams.ts`](../../packages/server-kit/src/streams.ts).
 
    The gateway uses the live stream to report which events it has stored when the adapter reconnects.
    Writing the persist stream first keeps a failed persist write out of that report. If the live write
@@ -52,6 +54,9 @@ reading one run, sharded for processing all runs.
 ## Consequences
 
 - Delivery is at-least-once at every hop. Every receiver is idempotent on `(run_id, seq)`.
+- Ephemeral `message.delta` events are best-effort: the adapter never resends them, and a delta whose
+  first write arrives after a higher seq on a new socket is rejected as a duplicate. The UI can lose a
+  fragment of the typing animation, and the persisted `message` event carries the authoritative text.
 - With `appendfsync everysec`, a Redis crash can lose up to ~1 s of acknowledged events not yet persisted.
   The finalizer repairs this from the uploaded `transcript.jsonl` (end-of-run reconciliation, phase 6).
 - The persist streams are never trimmed by length, because that would silently drop unprocessed work.
