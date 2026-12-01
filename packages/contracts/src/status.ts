@@ -88,6 +88,7 @@ export const ERROR_CODES = [
   "policy_binary_limit",
   "policy_secret_detected",
   "finalize_failed",
+  "repo_grant_revoked",
   "github_access_denied",
   "github_rejected",
   // Retried in FINALIZING by the owner, with the same run and branch.

@@ -75,8 +75,16 @@ services:
       SESSION_SECRET: ${SESSION_SECRET:-dev-session-secret-change-me-0123456789}
       DEV_REPOS: ${DEV_REPOS:-acme/sample-repo:1:main}
       # Local stack only: the smoke test and the web UI sign in by name. The API refuses dev login in production.
-      NODE_ENV: development
-      ENABLE_DEV_LOGIN: "true"
+      NODE_ENV: ${NODE_ENV:-development}
+      ENABLE_DEV_LOGIN: ${ENABLE_DEV_LOGIN:-true}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_AUDIENCE: ${OIDC_AUDIENCE:-}
+      OIDC_JWKS_URL: ${OIDC_JWKS_URL:-}
+      OIDC_ALGORITHM: ${OIDC_ALGORITHM:-RS256}
+      OIDC_AUTHORIZED_PARTY: ${OIDC_AUTHORIZED_PARTY:-}
+      API_WRITES_PER_MINUTE: ${API_WRITES_PER_MINUTE:-60}
+      API_SSE_PER_OWNER: ${API_SSE_PER_OWNER:-8}
     depends_on: &app-deps
       migrate: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
@@ -153,6 +161,8 @@ services:
       WEB_URL: ${WEB_URL:-http://127.0.0.1:8000}
       RUN_TOKEN_SECRET: *run-token-secret
       SANDBOX_IMAGE: cloud-agents/sandbox:dev
+      NODE_ENV: ${NODE_ENV:-development}
+      ENABLE_DEV_LOGIN: ${ENABLE_DEV_LOGIN:-true}
       SANDBOX_NETWORK: cloud-agents_sandboxes
       SANDBOX_GATEWAY_URL: ws://gateway:8080
       SANDBOX_LLM_BASE_URL: http://proxy:8080/llm

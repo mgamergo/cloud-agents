@@ -3,19 +3,29 @@ import type { BlobStore, Logger, Redis } from "@ca/server-kit";
 import cookie from "@fastify/cookie";
 import Fastify, { type FastifyBaseLogger, type FastifyInstance } from "fastify";
 import { ZodError } from "zod";
-import { requireUser } from "./auth.ts";
+import { authenticatedUser, requireUser } from "./auth.ts";
 import { sendError } from "./errors.ts";
+import {
+  DEFAULT_SSE_PER_OWNER,
+  DEFAULT_WRITES_PER_MINUTE,
+  refuseLimitedWrite,
+  writeLimiter,
+} from "./limits.ts";
 import { StatusBus } from "./live/status-bus.ts";
 import { RunTailer } from "./live/tailer.ts";
+import type { OidcConfig } from "./oidc.ts";
 import { registerAuthRoutes } from "./routes/auth.ts";
 import { registerRunRoutes } from "./routes/runs.ts";
 import { registerStreamRoutes } from "./routes/stream.ts";
 import { registerTaskRoutes } from "./routes/tasks.ts";
 
-/** Configuration for sessions and the development repository allowlist. */
+/** Configuration for sessions, repository metadata, and per-owner budgets. */
 export type ApiConfig = {
   sessionSecret: string;
   cookieSecure: boolean;
+  oidc?: OidcConfig | undefined;
+  writesPerMinute?: number;
+  ssePerOwner?: number;
   enableDevLogin: boolean;
   devRepos: { fullName: string; installationId: number; defaultBranch: string }[];
 };
@@ -78,12 +88,23 @@ export async function buildApp(deps: ApiDeps): Promise<FastifyInstance> {
     await tailer.stop();
     await bus.stop();
   });
-  registerAuthRoutes(app, deps.config);
+  const limitWrite = writeLimiter(deps.config.writesPerMinute ?? DEFAULT_WRITES_PER_MINUTE);
+  registerAuthRoutes(app, deps.config, limitWrite);
   app.register(async (protectedApp) => {
-    protectedApp.addHook("preHandler", requireUser(deps.config.sessionSecret));
+    protectedApp.addHook("onRequest", requireUser(deps.config.sessionSecret));
+    protectedApp.addHook("onRequest", async (request, reply) => {
+      if (["POST", "PUT", "PATCH", "DELETE"].includes(request.method)) {
+        return refuseLimitedWrite(reply, limitWrite, authenticatedUser(request).id);
+      }
+    });
     registerTaskRoutes(protectedApp, deps);
     registerRunRoutes(protectedApp, deps);
-    registerStreamRoutes(protectedApp, { pool: deps.pool, tailer, bus });
+    registerStreamRoutes(protectedApp, {
+      pool: deps.pool,
+      tailer,
+      bus,
+      perOwner: deps.config.ssePerOwner ?? DEFAULT_SSE_PER_OWNER,
+    });
   });
   await app.ready();
   await bus.start();

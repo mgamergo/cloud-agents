@@ -5,6 +5,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { authenticatedUser } from "../auth.ts";
 import { sendError } from "../errors.ts";
+import { connectionLimiter } from "../limits.ts";
 import type { SseChannel } from "../live/sse.ts";
 import { openSse } from "../live/sse.ts";
 import type { StatusBus, StatusListener } from "../live/status-bus.ts";
@@ -17,7 +18,7 @@ const IDLE_MS = 1500;
 const TERMINAL_WAIT_MS = 30_000;
 const DASHBOARD_TERMINAL_LIMIT = 10_000;
 
-type StreamDeps = { pool: Pool; tailer: RunTailer; bus: StatusBus };
+type StreamDeps = { pool: Pool; tailer: RunTailer; bus: StatusBus; perOwner: number };
 
 export function watchStatuses({
   channel,
@@ -85,7 +86,11 @@ export function watchStatuses({
   return publish();
 }
 
-export function registerStreamRoutes(app: FastifyInstance, { pool, tailer, bus }: StreamDeps): void {
+export function registerStreamRoutes(
+  app: FastifyInstance,
+  { pool, tailer, bus, perOwner }: StreamDeps,
+): void {
+  const acquire = connectionLimiter(perOwner);
   const channels = new Set<SseChannel>();
   let closing = false;
   // Fastify waits for active responses before running onClose.
@@ -94,10 +99,19 @@ export function registerStreamRoutes(app: FastifyInstance, { pool, tailer, bus }
     await Promise.all(Array.from(channels, (channel) => channel.shutdown()));
   });
 
-  function openChannel(reply: FastifyReply, request: FastifyRequest): SseChannel {
-    const channel = openSse(reply, request);
+  function openChannel(reply: FastifyReply, request: FastifyRequest, release: () => void): SseChannel {
+    let channel: SseChannel;
+    try {
+      channel = openSse(reply, request);
+    } catch (err) {
+      release();
+      throw err;
+    }
     channels.add(channel);
-    void channel.finished.then(() => channels.delete(channel));
+    void channel.finished.then(() => {
+      channels.delete(channel);
+      release();
+    });
     if (closing) void channel.shutdown();
     return channel;
   }
@@ -119,7 +133,10 @@ export function registerStreamRoutes(app: FastifyInstance, { pool, tailer, bus }
         ? lastEventId
         : StreamQuery.parse(request.query).after;
 
-    const channel = openChannel(reply, request);
+    const release = acquire(ownerId);
+    if (!release)
+      return sendError(reply.header("Retry-After", 3), "rate_limited", "too many open event streams");
+    const channel = openChannel(reply, request, release);
     const sub = tailer.watch(run.id, last, () => channel.abort());
     let latestStatus = run.status;
     let terminalDeadline = isTerminal(run.status) ? Date.now() + TERMINAL_WAIT_MS : undefined;
@@ -256,7 +273,10 @@ export function registerStreamRoutes(app: FastifyInstance, { pool, tailer, bus }
     const activeRuns = new Set<string>();
     const sentStatuses = new Map<string, RunStatus>();
     let terminalCount = 0;
-    const channel = openChannel(reply, request);
+    const release = acquire(ownerId);
+    if (!release)
+      return sendError(reply.header("Retry-After", 3), "rate_limited", "too many open event streams");
+    const channel = openChannel(reply, request, release);
     const expiry = setTimeout(channel.close, Math.max(0, expiresAt - Date.now())).unref();
     channel.onClose(() => clearTimeout(expiry));
 

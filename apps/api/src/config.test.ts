@@ -21,3 +21,20 @@ it("rejects startup configuration with development login enabled in production",
     "ENABLE_DEV_LOGIN: cannot be enabled in production",
   );
 });
+
+it("requires complete OIDC settings and defaults to RS256 and a secure cookie in production", () => {
+  const oidc = {
+    OIDC_ISSUER: "https://issuer.example",
+    OIDC_AUDIENCE: "cloud-agents",
+    OIDC_JWKS_URL: "https://issuer.example/.well-known/jwks.json",
+  };
+  expect(() => loadApiEnv({ ...requiredEnv, OIDC_ISSUER: oidc.OIDC_ISSUER })).toThrow(/required together/);
+  expect(loadApiEnv({ ...requiredEnv, ...oidc, NODE_ENV: "production" })).toMatchObject({
+    COOKIE_SECURE: true,
+    oidc: { issuer: oidc.OIDC_ISSUER, jwksUrl: oidc.OIDC_JWKS_URL, algorithm: "RS256" },
+  });
+  expect(() => loadApiEnv({ ...requiredEnv, ...oidc, OIDC_JWKS_URL: "http://issuer.example/keys" })).toThrow(
+    /HTTPS/,
+  );
+  expect(() => loadApiEnv({ ...requiredEnv, ...oidc, OIDC_ALGORITHM: "HS256" })).toThrow(/OIDC_ALGORITHM/);
+});

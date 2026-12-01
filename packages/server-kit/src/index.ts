@@ -1,4 +1,5 @@
 export * from "./blobs.ts";
+export * from "./dev-login.ts";
 export * from "./env.ts";
 export * from "./http-shutdown.ts";
 export * from "./log.ts";

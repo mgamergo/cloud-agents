@@ -1,5 +1,5 @@
 import type { Pool } from "@ca/db";
-import { type Logger, loadEnv, S3BlobStore } from "@ca/server-kit";
+import { checkDevLogin, envs, type Logger, loadEnv, S3BlobStore } from "@ca/server-kit";
 import { z } from "zod";
 import { Finalizer } from "./finalizer.ts";
 import { appCredential, Github, MOCK_APP_CREDENTIAL } from "./github.ts";
@@ -14,6 +14,8 @@ const httpUrl = z
 
 export function finalizerFromEnv(pool: Pool, log: Logger): Finalizer {
   const env = loadEnv({
+    NODE_ENV: z.string().optional(),
+    ENABLE_DEV_LOGIN: envs.bool(false),
     GITHUB_MODE: z.enum(["mock", "live"]).default("mock"),
     GITHUB_MOCK_URL: httpUrl.default("http://github-mock:8090"),
     WEB_URL: httpUrl.default("http://127.0.0.1:8000"),
@@ -23,6 +25,7 @@ export function finalizerFromEnv(pool: Pool, log: Logger): Finalizer {
     S3_ACCESS_KEY_ID: z.string().min(1),
     S3_SECRET_ACCESS_KEY: z.string().min(1),
   });
+  checkDevLogin(env);
   const mock = env.GITHUB_MODE === "mock";
   const credential = mock ? () => MOCK_APP_CREDENTIAL : liveCredential();
   const github = new Github({
@@ -37,7 +40,14 @@ export function finalizerFromEnv(pool: Pool, log: Logger): Finalizer {
     accessKeyId: env.S3_ACCESS_KEY_ID,
     secretAccessKey: env.S3_SECRET_ACCESS_KEY,
   });
-  return new Finalizer({ pool, log, blobs, github, webUrl: env.WEB_URL });
+  return new Finalizer({
+    pool,
+    log,
+    blobs,
+    github,
+    webUrl: env.WEB_URL,
+    enableDevLogin: env.ENABLE_DEV_LOGIN,
+  });
 }
 
 function liveCredential(): () => string {

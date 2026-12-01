@@ -7,7 +7,9 @@ const statuses = {
   repo_not_allowed: 403,
   not_found: 404,
   conflict: 409,
+  rate_limited: 429,
   internal: 500,
+  auth_unavailable: 503,
 };
 
 /** Sends a contract error with the HTTP status for its code. */

@@ -1,5 +1,13 @@
 import { costUsd, objectKeys } from "@ca/contracts";
-import { failRun, loadRunWithSpec, type Pool, stillLeased, transition } from "@ca/db";
+import {
+  failRun,
+  hasDevRepoAccess,
+  hasRepoGrant,
+  loadRunWithSpec,
+  type Pool,
+  stillLeased,
+  transition,
+} from "@ca/db";
 import type { BlobStore, Logger } from "@ca/server-kit";
 import { FinalizeError } from "./finalize-errors.ts";
 import { resultBranch, withResultCommit } from "./finalize-git.ts";
@@ -7,7 +15,14 @@ import type { Github } from "./github.ts";
 import { checkPatch, checkPullRequestText } from "./policy.ts";
 import { parseTranscript, reconcileTranscript } from "./transcript.ts";
 
-type Deps = { pool: Pool; blobs: BlobStore; github: Github; log: Logger; webUrl: string };
+type Deps = {
+  pool: Pool;
+  blobs: BlobStore;
+  github: Github;
+  log: Logger;
+  webUrl: string;
+  enableDevLogin?: boolean;
+};
 type Outcome = "finished" | "retry" | "lost";
 
 class LostLease extends Error {}
@@ -28,10 +43,19 @@ export class Finalizer {
     const { pool, blobs, github, log, webUrl } = this.deps;
     const loaded = await loadRunWithSpec(pool, runId);
     if (loaded?.run.status !== "FINALIZING" || loaded.run.workerId !== workerId) return "lost";
-    const { run, spec, installationId } = loaded;
+    const { run, spec, installationId, ownerId } = loaded;
     const canWrite = async () => {
       if (!canAct() || !(await stillLeased(pool, runId, workerId, finalizingMinutes)) || !canAct())
         throw new LostLease();
+    };
+    const authorizePublication = async () => {
+      // Check the lease after the grant read so it remains the last fence before external writes.
+      const allowed =
+        hasDevRepoAccess(ownerId, this.deps.enableDevLogin === true) ||
+        (await hasRepoGrant(pool, { ownerId, repo: spec.repo, installationId }));
+      await canWrite();
+      if (!allowed)
+        throw new FinalizeError("repo_grant_revoked", "The task owner no longer has a repository grant");
     };
     const success = async (result: { resultBranch: string; prUrl: string } | null): Promise<Outcome> => {
       await canWrite();
@@ -48,7 +72,7 @@ export class Finalizer {
     };
 
     try {
-      await canWrite();
+      await authorizePublication();
       if (
         run.transcriptObjectKey !== objectKeys.transcript(runId) ||
         (run.diffObjectKey !== null && run.diffObjectKey !== objectKeys.diff(runId))
@@ -71,7 +95,7 @@ export class Finalizer {
 
       checkPatch(patch);
       if (!run.baseSha) throw new FinalizeError("finalize_failed", "The result has no base commit");
-      await canWrite();
+      await authorizePublication();
       const token = await github.token(installationId, spec.repo);
       const head = resultBranch(runId);
       const base = spec.baseBranch;
@@ -103,10 +127,10 @@ export class Finalizer {
           ].join("\n\n");
           checkPullRequestText(`${title}\n${body}`);
           // Always reconcile the branch first: an existing PR only counts if its head is still our commit.
-          await push(canWrite);
+          await push(authorizePublication);
           const existing = await github.find(spec.repo, token, { head, base });
           if (existing) return existing;
-          await canWrite();
+          await authorizePublication();
           return github.create(spec.repo, token, { head, base, title, body });
         },
       );

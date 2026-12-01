@@ -9,7 +9,15 @@ import {
   type TaskDetailView,
   type TaskList,
 } from "@ca/contracts";
-import { type Pool, RUN_COLUMNS, type RunRow, transition, withTx } from "@ca/db";
+import {
+  hasDevRepoAccess,
+  hasRepoGrant,
+  type Pool,
+  RUN_COLUMNS,
+  type RunRow,
+  transition,
+  withTx,
+} from "@ca/db";
 import { v7 as uuidv7 } from "uuid";
 import { type TaskRow, toTaskDetailView, toTaskView } from "./views.ts";
 
@@ -25,9 +33,14 @@ type EventRow = {
 }[PersistedEvent["type"]] & { createdAt: Date };
 
 /** Creates a task and its first attempt atomically, or returns the original pair on replay. */
-export async function createTask(pool: Pool, args: CreateTaskArgs): Promise<CreateTaskResult> {
+export async function createTask(
+  pool: Pool,
+  args: CreateTaskArgs,
+  enableDevLogin: boolean,
+): Promise<CreateTaskResult | null> {
   return withTx(pool, async (tx) => {
     const { ownerId, repo, installationId, baseBranch, prompt, idempotencyKey } = args;
+    if (!hasDevRepoAccess(ownerId, enableDevLogin) && !(await hasRepoGrant(tx, args, true))) return null;
     const taskId = uuidv7();
     const { rows } = await tx.query<{ id: string }>(
       `INSERT INTO tasks (id, owner_id, repo_full_name, installation_id, base_branch, prompt, idempotency_key)
@@ -110,16 +123,29 @@ export async function retryTask(
   pool: Pool,
   ownerId: string,
   taskId: string,
-): Promise<MutationResult<RetryResult>> {
+  enableDevLogin: boolean,
+): Promise<MutationResult<RetryResult> | { kind: "repo_not_allowed" }> {
   return withTx(pool, async (tx) => {
-    const { rows } = await tx.query<Pick<RunRow, "attempt" | "status" | "maxTurns" | "tokenBudget">>(
-      `SELECT r.attempt, r.status, r.max_turns AS "maxTurns", r.token_budget AS "tokenBudget"
+    const { rows } = await tx.query<
+      Pick<RunRow, "attempt" | "status" | "maxTurns" | "tokenBudget"> & {
+        repo: string;
+        installationId: string;
+      }
+    >(
+      `SELECT r.attempt, r.status, r.max_turns AS "maxTurns", r.token_budget AS "tokenBudget",
+              t.repo_full_name AS repo, t.installation_id::text AS "installationId"
          FROM runs r JOIN tasks t ON t.id = r.task_id
         WHERE t.owner_id = $1 AND t.id = $2 ORDER BY r.attempt DESC LIMIT 1 FOR UPDATE OF r`,
       [ownerId, taskId],
     );
     const latest = rows[0];
     if (!latest) return { kind: "not_found" };
+    if (
+      !hasDevRepoAccess(ownerId, enableDevLogin) &&
+      !(await hasRepoGrant(tx, { ownerId, ...latest }, true))
+    ) {
+      return { kind: "repo_not_allowed" };
+    }
     if (!isTerminal(latest.status)) {
       return { kind: "conflict", message: `the latest attempt is still ${latest.status}` };
     }
