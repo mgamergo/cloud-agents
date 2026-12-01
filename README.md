@@ -151,6 +151,9 @@ registered and launches a network-disabled probe container, and it exits with a 
 fails, so a misconfigured host never accepts runs. `SANDBOX_DEPLOYMENT_ID` (Compose uses the project name)
 labels each sandbox, so the reaper never touches sandboxes that belong to another deployment on the same host.
 
+Upgrade every API replica before enabling OIDC. An older API that shares `SESSION_SECRET` and the
+database would accept the new sessions without checking repository grants.
+
 Before upgrading to deployment-scoped labels or changing `SANDBOX_DEPLOYMENT_ID`, drain active runs
 and remove the old deployment's managed sandboxes. The scoped reaper cannot see sandboxes created
 before the deployment label was added or with a different deployment ID. List managed sandboxes
