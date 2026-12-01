@@ -14,12 +14,21 @@ export function oidcVerifier(config: OidcConfig): (token: string) => Promise<Use
   const jwks = createRemoteJWKSet(new URL(config.jwksUrl));
   return async (token) => {
     try {
-      const { payload } = await jwtVerify(token, jwks, {
-        issuer: config.issuer,
-        audience: config.audience,
-        algorithms: [config.algorithm],
-        requiredClaims: ["sub", "exp"],
-      });
+      const { payload } = await jwtVerify(
+        token,
+        (header, jws) => {
+          if (typeof header.kid !== "string" || !header.kid) {
+            throw new errors.JWSInvalid("a signing key ID is required");
+          }
+          return jwks(header, jws);
+        },
+        {
+          issuer: config.issuer,
+          audience: config.audience,
+          algorithms: [config.algorithm],
+          requiredClaims: ["sub", "exp"],
+        },
+      );
       const { sub, name, exp, aud, azp } = payload;
       if (
         typeof sub !== "string" ||
@@ -46,6 +55,7 @@ export function oidcVerifier(config: OidcConfig): (token: string) => Promise<Use
         err instanceof errors.JOSENotSupported ||
         err instanceof errors.JOSEAlgNotAllowed ||
         err instanceof errors.JWKSNoMatchingKey ||
+        err instanceof errors.JWKSMultipleMatchingKeys ||
         err instanceof errors.JWSSignatureVerificationFailed
       )
         return null;

@@ -96,3 +96,45 @@ it("exchanges a signed token for the existing cookie and refuses cross-origin re
     await issuer.close();
   }
 });
+
+it.each(["ambiguous key", "missing kid", "JWKS outage"] as const)(
+  "classifies an OIDC exchange with %s",
+  async (scenario) => {
+    const issuer = await startOidcIssuer({ duplicateKid: scenario === "ambiguous key" });
+    const app = Fastify();
+    app.register(cookie);
+    registerAuthRoutes(app, {
+      sessionSecret: "s".repeat(40),
+      cookieSecure: false,
+      enableDevLogin: false,
+      devRepos: [],
+      oidc: issuer,
+    });
+
+    try {
+      const token = await issuer.sign({}, scenario === "missing kid" ? null : undefined);
+      if (scenario === "JWKS outage") await issuer.close();
+      const response = await app.inject({
+        method: "POST",
+        url: "/v1/auth/oidc",
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(response.headers["set-cookie"]).toBeUndefined();
+      if (scenario === "JWKS outage") {
+        expect(response.statusCode).toBe(503);
+        expect(response.headers["retry-after"]).toBe("5");
+        expect(response.json()).toEqual({
+          error: "auth_unavailable",
+          message: "identity provider is unavailable",
+        });
+      } else {
+        expect(response.statusCode).toBe(401);
+        expect(response.headers["retry-after"]).toBeUndefined();
+        expect(response.json()).toEqual({ error: "unauthorized", message: "invalid identity token" });
+      }
+    } finally {
+      await app.close();
+      if (scenario !== "JWKS outage") await issuer.close();
+    }
+  },
+);
