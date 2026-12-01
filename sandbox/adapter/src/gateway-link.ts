@@ -90,18 +90,25 @@ export class GatewayLink implements Link {
       if (attempt > 0) await delay(this.backoff(attempt - 1));
       const lastAttempt = attempt + 1 >= uploadAttempts;
       let response: Response;
+      let text: string;
       try {
         response = await fetch(endpoint, {
           method: "PUT",
           headers: { authorization: `Bearer ${token}`, "content-type": "text/plain" },
           body,
+          signal: AbortSignal.any([this.cancelled, AbortSignal.timeout(30_000)]),
+        });
+        // The timeout also covers the body. A stalled body is retried only where the status itself would be.
+        text = await response.text().catch((error: unknown) => {
+          if (response.status === 200 || (response.status >= 500 && response.status <= 599)) throw error;
+          return "";
         });
       } catch (error) {
-        if (lastAttempt) throw error;
+        if (lastAttempt || this.cancelled.aborted) throw error;
         continue;
       }
-      if (response.status === 200) return ArtifactResponse.parse(await response.json()).key;
-      const message = await response.text().catch(() => "");
+      if (response.status === 200) return ArtifactResponse.parse(JSON.parse(text)).key;
+      const message = text;
       if (lastAttempt || response.status < 500 || response.status > 599) {
         throw new Error(`artifact upload failed (${response.status}): ${message}`);
       }

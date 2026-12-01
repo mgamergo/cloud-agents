@@ -14,16 +14,20 @@ const pool = createPool(env.DATABASE_URL, {
 const redis = createRedis(env.REDIS_URL, "persistor");
 const consumer = `persistor-${hostname()}-${process.pid}`;
 const persistor = new Persistor({ redis, pool, log, consumer });
-await persistor.init();
-
 const ac = new AbortController();
-const loop = persistor.run(ac.signal);
+const loop = persistor.init().then(() => {
+  if (!ac.signal.aborted) return persistor.run(ac.signal);
+});
 const shutdown = onShutdown(log);
 shutdown.add(async () => {
   ac.abort();
-  await loop;
-  redis.disconnect();
-  await pool.end();
+  try {
+    await loop;
+  } finally {
+    redis.disconnect();
+    await pool.end();
+  }
 });
 
-log.info({ consumer }, "persistor started");
+log.info({ consumer }, "persistor starting");
+await loop;

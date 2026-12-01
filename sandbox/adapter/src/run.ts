@@ -84,7 +84,8 @@ export async function executeRun(opts: RunOptions): Promise<RunOutcome> {
   } catch (err) {
     if (deadline.aborted) return fail("deadline_exceeded", "the run passed its deadline");
     if (link.cancelled.aborted) return cancelled();
-    return fail("clone_failed", (err as Error).message);
+    const code = err instanceof WorkspaceError && err.retryable ? "clone_unavailable" : "clone_failed";
+    return fail(code, err instanceof Error ? err.message : String(err));
   }
   emitter.emit({
     type: "log",

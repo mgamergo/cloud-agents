@@ -10,6 +10,7 @@
     "start": "node src/main.ts"
   },
   "dependencies": {
+    "@ca/server-kit": "workspace:*",
     "zod": "4.6.7"
   }
 }

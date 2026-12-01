@@ -12,11 +12,11 @@ const exec = promisify(execFile);
 const fixtures = resolve(import.meta.dirname, "../../../fixtures");
 
 describe.skipIf(process.platform === "win32")("GitHub mock", () => {
-  it("serves a fixture over smart HTTP and preserves a pushed branch after reseeding", async () => {
+  it("serves a fixture over smart HTTP and preserves a pushed branch and scoped grant after restarting", async () => {
     const root = await mkdtemp(join(tmpdir(), "ca-github-mock-"));
     const reposDir = join(root, "repos");
     const checkout = join(root, "checkout");
-    const mock = createGithubMock({ reposDir });
+    let mock = createGithubMock({ reposDir });
     try {
       await seedFixtures(reposDir, fixtures);
       const port = await mock.listen(0);
@@ -57,8 +57,13 @@ describe.skipIf(process.platform === "win32")("GitHub mock", () => {
       const pushed = await git("ls-remote", "--exit-code", "origin", branch);
       expect(pushed.stdout).toContain(branch);
 
+      await mock.close();
       await seedFixtures(reposDir, fixtures);
-      expect((await git("ls-remote", "--exit-code", "origin", branch)).stdout).toBe(pushed.stdout);
+      mock = createGithubMock({ reposDir });
+      const restartedPort = await mock.listen(0);
+      const restarted = `http://127.0.0.1:${restartedPort}/acme/sample-repo.git`;
+      expect((await git("ls-remote", "--exit-code", restarted, branch)).stdout).toBe(pushed.stdout);
+      await git("-c", auth, "push", restarted, "HEAD:refs/heads/after-restart");
     } finally {
       try {
         if (mock.server.listening) await mock.close();

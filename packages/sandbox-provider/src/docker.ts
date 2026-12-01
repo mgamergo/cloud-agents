@@ -23,7 +23,7 @@ function statusCodeOf(err: unknown): number | undefined {
 export class DockerProvider implements SandboxProvider {
   private readonly docker: Docker;
 
-  constructor(docker: Docker = new Docker()) {
+  constructor(docker: Docker = new Docker({ timeout: 8_000 })) {
     this.docker = docker;
   }
 

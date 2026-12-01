@@ -69,6 +69,7 @@ export const ERROR_CODES = [
   "sandbox_lost",
   "lost_worker",
   "model_unavailable",
+  "clone_unavailable",
   "artifact_upload_failed",
   // The task itself, or a limit: a retry would cost the same and end the same way.
   "refused",
@@ -91,6 +92,8 @@ export const ERROR_CODES = [
   "github_rejected",
   // Retried in FINALIZING by the owner, with the same run and branch.
   "github_unavailable",
+  "finalize_deadline_exceeded",
+  "retry_exhausted",
   "deadline_exceeded",
 ] as const;
 
@@ -103,6 +106,7 @@ const RETRYABLE: ReadonlySet<ErrorCode> = new Set<ErrorCode>([
   "sandbox_lost",
   "lost_worker",
   "model_unavailable",
+  "clone_unavailable",
   "artifact_upload_failed",
 ]);
 

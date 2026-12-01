@@ -4,7 +4,7 @@ import { seedRun, startTestDb, type TestDb } from "@ca/db/testing";
 import { FakeProvider } from "@ca/sandbox-provider";
 import { createLogger, MemoryBlobStore } from "@ca/server-kit";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { configFromEnv } from "./config.ts";
+import { configFromEnv, type OrchestratorConfig } from "./config.ts";
 import { resultBranch } from "./finalize-git.ts";
 import { Finalizer } from "./finalizer.ts";
 import { fixPatch, repo, testRepository, workflowPatch } from "./finalizer-test-repo.ts";
@@ -45,14 +45,17 @@ describe.skipIf(process.platform === "win32")("run finalization", () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
-  function replica(now = () => 0) {
+  function replica(
+    now = () => 0,
+    provider = new FakeProvider(),
+    overrides: Partial<OrchestratorConfig> = {},
+  ) {
     const config = configFromEnv({ RUN_TOKEN_SECRET: "test-secret".padEnd(32, "0") });
-    const provider = new FakeProvider();
     const orch = new Orchestrator({
       pool: db.pool,
       databaseUrl: db.url,
       provider,
-      config,
+      config: { ...config, ...overrides },
       finalizer,
       log,
       now,
@@ -60,8 +63,12 @@ describe.skipIf(process.platform === "win32")("run finalization", () => {
     return { orch, provider, workerId: config.workerId };
   }
 
-  async function ready(patch: string | null = fixPatch, now?: () => number) {
-    const worker = replica(now);
+  async function ready(
+    patch: string | null = fixPatch,
+    now?: () => number,
+    overrides?: Partial<OrchestratorConfig>,
+  ) {
+    const worker = replica(now, undefined, overrides);
     const { runId } = await seedRun(db.pool, { repo, prompt: "Make add() add the inputs" });
     await worker.orch.claimOnce();
     await worker.orch.idle();
@@ -140,7 +147,7 @@ describe.skipIf(process.platform === "win32")("run finalization", () => {
   });
 
   it("adopts an expired run interrupted between push and PR creation and reuses the commit", async () => {
-    const { runId, branch, workerId } = await ready();
+    const { runId, branch, workerId, provider } = await ready();
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       if (String(input).endsWith("/pulls") && init?.method === "POST") throw new Error("connection lost");
       return fetchReal(input, init);
@@ -152,10 +159,17 @@ describe.skipIf(process.platform === "win32")("run finalization", () => {
     expect(await remote.pulls(branch)).toEqual([]);
 
     await releaseLeases(db.pool, workerId, [runId]);
-    const adopted = replica();
+    const adopted = replica(undefined, provider);
+    const sandbox = provider.byRunId(runId);
+    if (!sandbox) throw new Error("the original sandbox is missing");
+    sandbox.createdAt = new Date(0);
+    vi.spyOn(provider, "destroy").mockRejectedValueOnce(new Error("provider unavailable"));
     await adopted.orch.claimOnce();
     await adopted.orch.idle();
     await verifySuccess(runId, branch);
+    expect(provider.byRunId(runId)).toBeDefined();
+    await adopted.orch.reapOnce();
+    expect(provider.byRunId(runId)).toBeUndefined();
     expect(await getRun(db.pool, runId)).toMatchObject({ workerId: adopted.workerId });
     expect(await remote.git("rev-parse", `refs/heads/${branch}`)).toBe(pushed);
   });
@@ -254,6 +268,47 @@ describe.skipIf(process.platform === "win32")("run finalization", () => {
     await verifySuccess(runId, branch);
     const { rows } = await db.pool.query("SELECT attempt FROM runs");
     expect(rows).toEqual([{ attempt: 1 }]);
+  });
+
+  it("expires an adopted finalization during an outage without blocking new sandbox work", async () => {
+    const { orch, runId, workerId, provider } = await ready(fixPatch, undefined, { maxConcurrent: 1 });
+    let respond: (response: Response) => void = () => {};
+    const response = new Promise<Response>((resolve) => {
+      respond = resolve;
+    });
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockReturnValue(response);
+    const job = orch.reconcile(runId);
+    try {
+      await expect.poll(() => fetchSpy.mock.calls.length).toBeGreaterThan(0);
+      const newRun = await seedRun(db.pool);
+      await orch.claimOnce();
+      await expect.poll(async () => (await getRun(db.pool, newRun.runId))?.sandboxId).toBeTruthy();
+
+      await db.pool.query(
+        "UPDATE runs SET finalizing_started_at = now() - interval '6 minutes' WHERE id = $1",
+        [runId],
+      );
+      await releaseLeases(db.pool, workerId, [runId]);
+      const adopted = replica(undefined, provider);
+      await adopted.orch.claimOnce();
+      await adopted.orch.idle();
+      await adopted.orch.watchdogOnce();
+      await adopted.orch.idle();
+
+      expect(await getRun(db.pool, runId)).toMatchObject({
+        workerId: adopted.workerId,
+        status: "FAILED",
+        errorCode: "finalize_deadline_exceeded",
+      });
+      const { rows } = await db.pool.query(
+        "SELECT attempt FROM runs WHERE task_id = (SELECT task_id FROM runs WHERE id = $1)",
+        [runId],
+      );
+      expect(rows).toEqual([{ attempt: 1 }]);
+    } finally {
+      respond(new Response(null, { status: 503 }));
+      await job;
+    }
   });
 
   it("succeeds without publishing when there is no diff", async () => {

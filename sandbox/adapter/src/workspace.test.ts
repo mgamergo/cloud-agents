@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -34,6 +35,27 @@ describe("workspace", () => {
     await writeFile(path.join(root, filename), "new\n");
     const diff = await computeDiff(root, stdout.trim());
     expect(diff?.changedFiles).toEqual([filename]);
+  });
+
+  it.each([
+    [503, true],
+    [404, false],
+  ])("classifies clone HTTP %s retryability", async (status, retryable) => {
+    const server = createServer((_req, res) => res.writeHead(status).end());
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("missing test listen address");
+      await expect(
+        cloneRepo({
+          dir: root,
+          branch: "main",
+          url: `http://127.0.0.1:${address.port}/fixture.git`,
+        }),
+      ).rejects.toMatchObject({ cancelled: false, retryable });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 
   it("reports an already-cancelled clone as cancelled", async () => {

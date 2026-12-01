@@ -4,7 +4,7 @@ import path from "node:path";
 import type { BetaMessage, BetaMessageStreamParams } from "@anthropic-ai/sdk/resources/beta/messages";
 import type { RunEventDraft, RunSpec } from "@ca/contracts";
 import { beforeEach, describe, expect, it } from "vitest";
-import { AgentError, type ModelCall, runAgent, systemPrompt } from "./agent.ts";
+import { AgentError, classifyModelError, type ModelCall, runAgent, systemPrompt } from "./agent.ts";
 import { BashSession } from "./tools/bash.ts";
 
 type Block = BetaMessage["content"][number];
@@ -147,4 +147,12 @@ describe("agent loop", () => {
     ac.abort();
     await expect(runAgent(SPEC, deps(scripted([]).call, ac.signal))).rejects.toThrow("cancelled");
   });
+});
+
+it("retries a model stream disconnected after the response started", () => {
+  const socket = Object.assign(new Error("socket closed"), { code: "UND_ERR_SOCKET" });
+  const stream = new Error("terminated", { cause: socket });
+  const error = new Error("SDK stream error", { cause: stream });
+  expect(classifyModelError(error).code).toBe("model_unavailable");
+  expect(classifyModelError(new Error("invalid response")).code).toBe("agent_error");
 });

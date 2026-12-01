@@ -10,11 +10,17 @@ import {
   SandboxToGateway,
 } from "@ca/contracts";
 import { failRun, getRun, loadRunWithSpec, type Pool, transition } from "@ca/db";
-import { appendEvent, type Logger, lastStreamSeq, type Redis } from "@ca/server-kit";
+import { appendEvent, type BlobStore, type Logger, lastStreamSeq, type Redis } from "@ca/server-kit";
 import { type RawData, WebSocket } from "ws";
 import type { ProgressTracker } from "./progress.ts";
 
-export type ConnectionDeps = { pool: Pool; redis: Redis; log: Logger; progress: ProgressTracker };
+export type ConnectionDeps = {
+  pool: Pool;
+  redis: Redis;
+  blobs: BlobStore;
+  log: Logger;
+  progress: ProgressTracker;
+};
 
 /** Processes sandbox WebSocket messages one at a time in arrival order. */
 export class SandboxConnection {
@@ -24,6 +30,7 @@ export class SandboxConnection {
   private chain: Promise<void> = Promise.resolve();
   /** Set after a failed write, a rejection, or a terminal message: later messages are ignored. */
   private broken = false;
+  private draining = false;
   private helloDone = false;
   private maxAcked = 0;
 
@@ -32,6 +39,7 @@ export class SandboxConnection {
     this.runId = runId;
     this.deps = deps;
     ws.on("message", (data) => {
+      if (this.draining) return;
       this.chain = this.chain
         .then(() => this.onMessage(data))
         .catch((err: unknown) => {
@@ -41,6 +49,12 @@ export class SandboxConnection {
           ws.close(1011, "internal error");
         });
     });
+  }
+
+  async close(): Promise<void> {
+    this.draining = true;
+    await this.chain;
+    this.ws.close(1012, "service restarting");
   }
 
   cancel(): void {
@@ -108,6 +122,16 @@ export class SandboxConnection {
     }
     // Stop handling anything queued behind a terminal message.
     this.broken = true;
+    const current = await getRun(deps.pool, runId);
+    if (current?.status === "RUNNING") {
+      const [transcriptExists, diffExists] = await Promise.all([
+        deps.blobs.exists(msg.transcriptKey),
+        msg.diffKey === null || deps.blobs.exists(msg.diffKey),
+      ]);
+      // A retryable close leaves the adapter's pending completion intact for reconnect.
+      if (!transcriptExists || !diffExists)
+        throw new Error("completion arrived before artifacts were stored");
+    }
     // Flush only what Redis has confirmed. msg.lastSeq is the adapter's claim, not proof of storage:
     // recording it would let a later welcome advertise events as acked that were never stored.
     await deps.progress.flush(runId);
@@ -125,7 +149,9 @@ export class SandboxConnection {
     });
     if (!moved) {
       const current = await getRun(deps.pool, runId);
-      deps.log.info({ runId, status: current?.status }, "done after the run moved on; nothing to do");
+      if (current?.status !== "FINALIZING" && current?.status !== "SUCCEEDED") {
+        return this.reject("run moved on", CloseCode.Rejected, current?.status);
+      }
     }
     this.send({ type: "done.ack" });
     this.ws.close(1000, "done");

@@ -9,7 +9,7 @@ import {
   type TaskDetailView,
   type TaskList,
 } from "@ca/contracts";
-import { type Pool, RUN_COLUMNS, type RunRow, withTx } from "@ca/db";
+import { type Pool, RUN_COLUMNS, type RunRow, transition, withTx } from "@ca/db";
 import { v7 as uuidv7 } from "uuid";
 import { type TaskRow, toTaskDetailView, toTaskView } from "./views.ts";
 
@@ -142,20 +142,29 @@ export async function cancelRun(
   ownerId: string,
   runId: string,
 ): Promise<MutationResult<CancelResult>> {
-  const { rows } = await pool.query<CancelResult>(
-    `UPDATE runs r
-        SET status = CASE WHEN r.status = 'QUEUED' THEN 'CANCELLED'::run_status ELSE 'CANCELLING'::run_status END,
-            finished_at = CASE WHEN r.status = 'QUEUED' THEN now() ELSE r.finished_at END
-       FROM tasks t
-      WHERE r.id = $1 AND t.id = r.task_id AND t.owner_id = $2
-        AND r.status IN ('QUEUED','PROVISIONING','RUNNING')
-     RETURNING r.status`,
-    [runId, ownerId],
-  );
-  const updated = rows[0];
-  if (updated) return { kind: "ok", status: updated.status };
-  const run = await getOwnedRun(pool, ownerId, runId);
-  return run ? { kind: "conflict", message: `run is ${run.status}` } : { kind: "not_found" };
+  return withTx(pool, async (tx) => {
+    const { rows } = await tx.query<CancelResult>(
+      `SELECT r.status FROM runs r JOIN tasks t ON t.id = r.task_id
+        WHERE r.id = $1 AND t.owner_id = $2 FOR UPDATE OF r`,
+      [runId, ownerId],
+    );
+    const run = rows[0];
+    if (!run) return { kind: "not_found" };
+    switch (run.status) {
+      case "CANCELLED":
+      case "CANCELLING":
+        return { kind: "ok", status: run.status };
+      case "QUEUED":
+      case "PROVISIONING":
+      case "RUNNING": {
+        const status = run.status === "QUEUED" ? "CANCELLED" : "CANCELLING";
+        await transition(tx, { runId, to: status, from: [run.status] });
+        return { kind: "ok", status };
+      }
+      default:
+        return { kind: "conflict", message: `run is ${run.status}` };
+    }
+  });
 }
 
 /** Reads the durable event page for an owned run after the requested sequence. */

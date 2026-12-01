@@ -1,4 +1,5 @@
 import { createServer, type Server } from "node:http";
+import { drainHttp } from "@ca/server-kit";
 import { z } from "zod";
 import { runGitHttpBackend } from "./cgi.ts";
 import { githubRest, MOCK_APP_CREDENTIAL } from "./rest.ts";
@@ -22,7 +23,12 @@ export function createGithubMock({
   close(): Promise<void>;
 } {
   const rest = githubRest(reposDir, appCredential);
+  let closing: Promise<void> | undefined;
   const server = createServer((req, res) => {
+    if (closing) {
+      res.writeHead(503, { connection: "close" }).end();
+      return;
+    }
     const path = req.url?.split("?", 1)[0] ?? "";
     if (req.method === "GET" && path === "/healthz") {
       res.writeHead(200, { "content-type": "application/json" }).end('{"ok":true}');
@@ -85,9 +91,8 @@ export function createGithubMock({
       });
     },
     close() {
-      return new Promise((resolve, reject) => {
-        server.close((err) => (err ? reject(err) : resolve()));
-      });
+      closing ??= drainHttp(server);
+      return closing;
     },
   };
 }

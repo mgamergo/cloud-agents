@@ -19,13 +19,19 @@ export class Finalizer {
     this.deps = deps;
   }
 
-  async attempt(runId: string, workerId: string, canAct: () => boolean): Promise<Outcome> {
+  async attempt(
+    runId: string,
+    workerId: string,
+    canAct: () => boolean,
+    finalizingMinutes = 5,
+  ): Promise<Outcome> {
     const { pool, blobs, github, log, webUrl } = this.deps;
     const loaded = await loadRunWithSpec(pool, runId);
     if (loaded?.run.status !== "FINALIZING" || loaded.run.workerId !== workerId) return "lost";
     const { run, spec, installationId } = loaded;
     const canWrite = async () => {
-      if (!canAct() || !(await stillLeased(pool, runId, workerId)) || !canAct()) throw new LostLease();
+      if (!canAct() || !(await stillLeased(pool, runId, workerId, finalizingMinutes)) || !canAct())
+        throw new LostLease();
     };
     const success = async (result: { resultBranch: string; prUrl: string } | null): Promise<Outcome> => {
       await canWrite();
@@ -33,6 +39,7 @@ export class Finalizer {
         runId,
         workerId,
         requireLiveLease: true,
+        withinFinalizingMinutes: finalizingMinutes,
         from: ["FINALIZING"],
         to: "SUCCEEDED",
         ...(result ? { set: result } : {}),
@@ -121,6 +128,7 @@ export class Finalizer {
         runId,
         workerId,
         requireLiveLease: true,
+        withinFinalizingMinutes: finalizingMinutes,
         from: ["FINALIZING"],
         code: err.code,
         message: err.message,

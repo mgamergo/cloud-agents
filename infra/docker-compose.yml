@@ -5,6 +5,7 @@ name: cloud-agents
 x-node: &node
   build: { context: .., dockerfile: infra/service.Dockerfile }
   image: cloud-agents/service:dev
+  stop_grace_period: 30s
 
 x-node-env: &node-env
   DATABASE_URL: postgres://agents:agents@postgres:5432/agents
@@ -156,6 +157,10 @@ services:
       SANDBOX_GATEWAY_URL: ws://gateway:8080
       SANDBOX_LLM_BASE_URL: http://proxy:8080/llm
       SANDBOX_GIT_BASE_URL: http://proxy:8080/git
+      REAP_MS: ${REAP_MS:-30000}
+      ORPHAN_GRACE_MS: ${ORPHAN_GRACE_MS:-120000}
+      FINALIZING_MINUTES: ${FINALIZING_MINUTES:-5}
+      MAX_FINALIZERS: ${MAX_FINALIZERS:-2}
       SANDBOX_CPU: "1"
       SANDBOX_MEMORY_MB: "2048"
     depends_on:

@@ -2,6 +2,7 @@ import {
   CreateBucketCommand,
   GetObjectCommand,
   HeadBucketCommand,
+  HeadObjectCommand,
   PutObjectCommand,
   S3Client,
   S3ServiceException,
@@ -13,6 +14,7 @@ export interface BlobStore {
   put(key: string, body: string | Buffer, contentType: string): Promise<void>;
   /** Creates an artifact once. Returns false when the key already exists. */
   putIfAbsent(key: string, body: Buffer, contentType: string): Promise<boolean>;
+  exists(key: string): Promise<boolean>;
   /** Returns null when the key does not exist. */
   get(key: string): Promise<string | null>;
   /** A short-lived URL a browser can download from. */
@@ -84,12 +86,26 @@ export class S3BlobStore implements BlobStore {
     }
   }
 
+  async exists(key: string): Promise<boolean> {
+    try {
+      await this.client.send(new HeadObjectCommand({ Bucket: this.bucket, Key: key }), {
+        abortSignal: AbortSignal.timeout(20_000),
+      });
+      return true;
+    } catch (err) {
+      if (err instanceof S3ServiceException && err.$metadata.httpStatusCode === 404) return false;
+      throw err;
+    }
+  }
+
   async get(key: string): Promise<string | null> {
     try {
-      const r = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }));
+      const r = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }), {
+        abortSignal: AbortSignal.timeout(20_000),
+      });
       return (await r.Body?.transformToString("utf8")) ?? null;
     } catch (err) {
-      if ((err as { name?: string }).name === "NoSuchKey") return null;
+      if (err instanceof S3ServiceException && err.$metadata.httpStatusCode === 404) return null;
       throw err;
     }
   }
@@ -110,6 +126,10 @@ export class MemoryBlobStore implements BlobStore {
     if (this.objects.has(key)) return false;
     this.objects.set(key, body.toString());
     return true;
+  }
+
+  async exists(key: string): Promise<boolean> {
+    return this.objects.has(key);
   }
 
   async get(key: string): Promise<string | null> {

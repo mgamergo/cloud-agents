@@ -10,8 +10,9 @@ const { configure, connect, query, end } = vi.hoisted(() => ({
   end: vi.fn<() => Promise<void>>(),
 }));
 
-vi.mock("pg", () => ({
+vi.mock("pg", async (importOriginal) => ({
   default: {
+    ...(await importOriginal<typeof import("pg")>()).default,
     Client: class extends EventEmitter {
       constructor(options: unknown) {
         super();
@@ -35,9 +36,11 @@ it.each(["connect", "LISTEN"])("closes and retries the status listener after a %
   query.mockResolvedValue(undefined);
   end.mockResolvedValue(undefined);
   (step === "connect" ? connect : query).mockRejectedValueOnce(new Error("timed out"));
+  if (step === "connect") connect.mockRejectedValueOnce(new Error("ENOTFOUND"));
 
   const log = createLogger("test");
   log.level = "silent";
+  const warn = vi.spyOn(log, "warn");
   const bus = new StatusBus("postgres://unused", log);
   const reconnected = vi.fn();
   bus.onReconnect(reconnected);
@@ -45,6 +48,7 @@ it.each(["connect", "LISTEN"])("closes and retries the status listener after a %
     await bus.start();
     expect(configure).toHaveBeenCalledExactlyOnceWith({
       connectionString: "postgres://unused",
+      application_name: "api-status",
       connectionTimeoutMillis: 5000,
       query_timeout: 5000,
       keepAlive: true,
@@ -55,7 +59,16 @@ it.each(["connect", "LISTEN"])("closes and retries the status listener after a %
 
     await vi.advanceTimersByTimeAsync(1000);
     expect(connect).toHaveBeenCalledTimes(2);
-    expect(query).toHaveBeenLastCalledWith("LISTEN run_status");
+    if (step === "connect") {
+      expect(reconnected).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenLastCalledWith(
+        expect.objectContaining({ retryInMs: 2000 }),
+        "postgres listener disconnected; retrying",
+      );
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(connect).toHaveBeenCalledTimes(3);
+    }
+    expect(query).toHaveBeenLastCalledWith('LISTEN "run_status"');
     expect(reconnected).toHaveBeenCalledTimes(1);
   } finally {
     await bus.stop();

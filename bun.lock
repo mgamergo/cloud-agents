@@ -53,6 +53,7 @@
       "name": "@ca/github-mock",
       "version": "0.0.0",
       "dependencies": {
+        "@ca/server-kit": "workspace:*",
         "zod": "4.6.7",
       },
     },

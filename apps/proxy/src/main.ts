@@ -12,8 +12,6 @@ const pool = createPool(DATABASE_URL, {
   onError: (err) => log.error({ err }, "postgres idle client error"),
 });
 const proxy = createProxy({ pool, config, log });
-const port = await proxy.listen(config.port);
-log.info({ port, modelMode: config.modelMode }, "proxy listening");
 onShutdown(log).add(async () => {
   try {
     await proxy.close();
@@ -21,3 +19,5 @@ onShutdown(log).add(async () => {
     await pool.end();
   }
 });
+const port = await proxy.listen(config.port);
+log.info({ port, modelMode: config.modelMode }, "proxy listening");

@@ -151,7 +151,7 @@ export class Persistor {
     while (!signal.aborted) {
       try {
         await this.readOnce();
-        if (Date.now() - lastReclaim >= this.options.claimEveryMs) {
+        if (!signal.aborted && Date.now() - lastReclaim >= this.options.claimEveryMs) {
           await this.reclaimOnce();
           lastReclaim = Date.now();
         }
@@ -162,7 +162,7 @@ export class Persistor {
   }
 
   private async backoff(err: unknown): Promise<void> {
-    this.log.error({ err }, "persistor iteration failed");
+    this.log.warn({ err }, "persistor iteration failed");
     await setTimeout(1_000);
   }
 

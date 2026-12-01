@@ -31,6 +31,7 @@ export type RunRow = {
   errorMessage: string | null;
   createdAt: Date;
   startedAt: Date | null;
+  finalizingStartedAt: Date | null;
   finishedAt: Date | null;
   updatedAt: Date;
 };
@@ -46,7 +47,7 @@ export const RUN_COLUMNS = `
   r.changed_files AS "changedFiles", r.diff_object_key AS "diffObjectKey",
   r.transcript_object_key AS "transcriptObjectKey", r.result_branch AS "resultBranch", r.pr_url AS "prUrl",
   r.error_code AS "errorCode", r.error_message AS "errorMessage", r.created_at AS "createdAt",
-  r.started_at AS "startedAt", r.finished_at AS "finishedAt", r.updated_at AS "updatedAt"`;
+  r.started_at AS "startedAt", r.finalizing_started_at AS "finalizingStartedAt", r.finished_at AS "finishedAt", r.updated_at AS "updatedAt"`;
 
 /** Columns a transition may also set. A fixed list, because the names are interpolated into SQL. */
 const SETTABLE = {
@@ -76,6 +77,7 @@ export type TransitionArgs = {
   /** Fencing token. When set, the update only succeeds if this worker still owns the run. */
   workerId?: string;
   requireLiveLease?: boolean;
+  withinFinalizingMinutes?: number;
   set?: TransitionSet;
 };
 
@@ -112,6 +114,10 @@ export async function transition(q: Queryable, args: TransitionArgs): Promise<Ru
     fence = ` AND r.worker_id = $${params.length}`;
   }
   if (args.requireLiveLease) fence += " AND r.lease_expires_at > clock_timestamp()";
+  if (args.withinFinalizingMinutes !== undefined) {
+    params.push(args.withinFinalizingMinutes);
+    fence += ` AND r.finalizing_started_at > clock_timestamp() - make_interval(mins => $${params.length})`;
+  }
   const { rows } = await q.query<RunRow>(
     `UPDATE runs r SET ${[...sets].map(([col, v]) => `${col} = ${v}`).join(", ")}
       WHERE r.id = $1 AND r.status = ANY($3::run_status[])${fence}

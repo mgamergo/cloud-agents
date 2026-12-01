@@ -1,6 +1,6 @@
 import { StatusChange } from "@ca/contracts";
+import { PostgresListener } from "@ca/db";
 import type { Logger } from "@ca/server-kit";
-import pg from "pg";
 import { z } from "zod";
 
 const Notification = StatusChange.extend({ ownerId: z.string() });
@@ -22,71 +22,31 @@ function subscribe(
 
 /** Shares one LISTEN connection between run and owner subscribers. */
 export class StatusBus {
-  private readonly databaseUrl: string;
-  private readonly log: Logger;
+  private readonly listener: PostgresListener;
   private readonly runs = new Map<string, Set<StatusListener>>();
   private readonly owners = new Map<string, Set<StatusListener>>();
   private readonly reconnectListeners = new Set<() => void>();
-  private client?: pg.Client;
-  private reconnectTimer?: NodeJS.Timeout;
-  private attempted = false;
-  private stopped = false;
-
   constructor(databaseUrl: string, log: Logger) {
-    this.databaseUrl = databaseUrl;
-    this.log = log;
+    this.listener = new PostgresListener({
+      databaseUrl,
+      name: "api-status",
+      channels: ["run_status"],
+      log,
+      onNotify: (_, payload) => this.notify(payload),
+      onSubscribed: (reconnecting) => {
+        if (reconnecting) {
+          for (const fn of this.reconnectListeners) fn();
+        }
+      },
+    });
   }
 
-  async start(): Promise<void> {
-    if (this.stopped || this.client || this.reconnectTimer) return;
-    const reconnecting = this.attempted;
-    this.attempted = true;
-    const client = new pg.Client({
-      connectionString: this.databaseUrl,
-      connectionTimeoutMillis: 5000,
-      query_timeout: 5000,
-      keepAlive: true,
-      keepAliveInitialDelayMillis: 10_000,
-    });
-    this.client = client;
-    const reconnect = (err?: unknown) => {
-      if (this.stopped || this.client !== client) return;
-      this.client = undefined;
-      this.log.warn({ err }, "status listener disconnected");
-      void client.end().catch((closeErr: unknown) => {
-        this.log.warn({ err: closeErr }, "status listener close failed");
-      });
-      this.reconnectTimer = setTimeout(() => {
-        this.reconnectTimer = undefined;
-        void this.start();
-      }, 1000).unref();
-    };
-
-    client.on("error", reconnect);
-    client.on("end", reconnect);
-    client.on("notification", ({ channel, payload }) => {
-      if (this.client === client && !this.stopped && channel === "run_status" && payload) {
-        this.notify(payload);
-      }
-    });
-    try {
-      await client.connect();
-      await client.query("LISTEN run_status");
-    } catch (err) {
-      reconnect(err);
-      return;
-    }
-    if (this.client !== client || this.stopped) return;
-    if (reconnecting) {
-      for (const fn of this.reconnectListeners) fn();
-    }
+  start(): Promise<void> {
+    return this.listener.start();
   }
 
-  async stop(): Promise<void> {
-    this.stopped = true;
-    clearTimeout(this.reconnectTimer);
-    await this.client?.end();
-    this.client = undefined;
+  stop(): Promise<void> {
+    return this.listener.stop();
   }
 
   onRun(runId: string, fn: StatusListener): () => void {
