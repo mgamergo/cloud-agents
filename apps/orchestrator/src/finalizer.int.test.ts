@@ -206,6 +206,22 @@ describe.skipIf(process.platform === "win32")("run finalization", () => {
       resultBranch: null,
     });
     expect(await remote.pulls(branch)).toMatchObject([{ draft: true }]);
+    const adopted = replica();
+    await adopted.orch.claimOnce();
+    await adopted.orch.idle();
+    await verifySuccess(runId, branch);
+  });
+
+  it("fails a permanent GitHub access error before pushing", async () => {
+    const { orch, runId, branch } = await ready();
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(null, { status: 403 }));
+    await orch.reconcile(runId);
+    fetchSpy.mockRestore();
+    expect(await getRun(db.pool, runId)).toMatchObject({
+      status: "FAILED",
+      errorCode: "github_access_denied",
+    });
+    await verifyUnpublished(branch);
   });
 
   it("retries a transient GitHub response in place through the heartbeat", async () => {
