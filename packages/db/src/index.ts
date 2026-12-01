@@ -4,6 +4,7 @@ export * from "./leases.ts";
 export * from "./listener.ts";
 export * from "./migrate.ts";
 export * from "./pool.ts";
+export * from "./repo-grants.ts";
 export * from "./runs.ts";
 export * from "./spec.ts";
 export * from "./watchdog.ts";

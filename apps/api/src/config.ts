@@ -1,6 +1,13 @@
 import { BranchName, RepoFullName } from "@ca/contracts";
-import { envs, loadEnv } from "@ca/server-kit";
+import { checkDevLogin, envs, loadEnv } from "@ca/server-kit";
 import { z } from "zod";
+import { DEFAULT_SSE_PER_OWNER, DEFAULT_WRITES_PER_MINUTE } from "./limits.ts";
+import type { OidcConfig } from "./oidc.ts";
+
+const optionalSetting = z
+  .string()
+  .optional()
+  .transform((value) => value || undefined);
 
 const devRepos = z
   .string()
@@ -30,6 +37,13 @@ const apiEnv = {
   NODE_ENV: z.string().optional(),
   ENABLE_DEV_LOGIN: envs.bool(false),
   COOKIE_SECURE: envs.bool(false),
+  OIDC_ISSUER: optionalSetting,
+  OIDC_AUDIENCE: optionalSetting,
+  OIDC_JWKS_URL: optionalSetting,
+  OIDC_ALGORITHM: z.enum(["RS256", "ES256", "PS256"]).default("RS256"),
+  OIDC_AUTHORIZED_PARTY: optionalSetting,
+  API_WRITES_PER_MINUTE: envs.int(DEFAULT_WRITES_PER_MINUTE).pipe(z.number().int().positive()),
+  API_SSE_PER_OWNER: envs.int(DEFAULT_SSE_PER_OWNER).pipe(z.number().int().positive()),
   DEV_REPOS: devRepos,
   S3_ENDPOINT: z.string().optional(),
   S3_PUBLIC_ENDPOINT: z.string().optional(),
@@ -39,10 +53,55 @@ const apiEnv = {
   S3_SECRET_ACCESS_KEY: z.string().min(1),
 };
 
+const readEnv = (source: NodeJS.ProcessEnv) => loadEnv(apiEnv, source);
+
 export function loadApiEnv(source: NodeJS.ProcessEnv = process.env) {
-  const env = loadEnv(apiEnv, source);
-  if (env.NODE_ENV === "production" && env.ENABLE_DEV_LOGIN) {
-    throw new Error("invalid environment:\n  ENABLE_DEV_LOGIN: cannot be enabled in production");
+  const env = readEnv(source);
+  checkDevLogin(env);
+  const production = env.NODE_ENV === "production";
+  const cookieSecure = source.COOKIE_SECURE === undefined ? production : env.COOKIE_SECURE;
+  const oidc = oidcConfig(env, production);
+  if (oidc && env.SESSION_SECRET === "dev-session-secret-change-me-0123456789") {
+    throw new Error("invalid environment:\n  SESSION_SECRET: replace the development default to enable OIDC");
   }
-  return env;
+  if (oidc && production && !cookieSecure) {
+    throw new Error("invalid environment:\n  COOKIE_SECURE: must be enabled for OIDC in production");
+  }
+  return { ...env, COOKIE_SECURE: cookieSecure, oidc };
+}
+
+function oidcConfig(env: ReturnType<typeof readEnv>, production: boolean): OidcConfig | undefined {
+  const {
+    OIDC_ISSUER: issuer,
+    OIDC_AUDIENCE: audience,
+    OIDC_JWKS_URL: jwksUrl,
+    OIDC_ALGORITHM: algorithm,
+    OIDC_AUTHORIZED_PARTY: authorizedParty,
+  } = env;
+  if (!issuer && !audience && !jwksUrl && !authorizedParty) return;
+  if (!issuer || !audience || !jwksUrl) {
+    throw new Error(
+      "invalid environment:\n  OIDC_ISSUER, OIDC_AUDIENCE, and OIDC_JWKS_URL are required together",
+    );
+  }
+  for (const [name, value] of [
+    ["OIDC_ISSUER", issuer],
+    ["OIDC_JWKS_URL", jwksUrl],
+  ] as const) {
+    const url = URL.parse(value);
+    const loopback = url && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+    if (
+      !url ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash ||
+      (url.protocol !== "https:" && !(!production && loopback && url.protocol === "http:"))
+    ) {
+      throw new Error(
+        `invalid environment:\n  ${name}: must be an HTTPS URL (HTTP loopback is allowed outside production)`,
+      );
+    }
+  }
+  return { issuer, audience, jwksUrl, algorithm, authorizedParty };
 }

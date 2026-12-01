@@ -1,6 +1,7 @@
 import { createServer, type Server } from "node:http";
 import type { Pool } from "@ca/db";
 import type { Logger } from "@ca/server-kit";
+import { MAX_GIT_BODY_BYTES, MODEL_STAGING_PER_REQUEST, stagingBudget } from "./body.ts";
 import type { ProxyConfig } from "./config.ts";
 import { handleGit } from "./git.ts";
 import { handleLlm, type ModelCall } from "./llm.ts";
@@ -16,6 +17,8 @@ export type Proxy = { server: Server; listen(port: number): Promise<number>; clo
 
 /** Creates the HTTP server for health, model, and Git requests. */
 export function createProxy(deps: ProxyDeps): Proxy {
+  const reserveModel = stagingBudget(deps.config.modelStagingBytes, MODEL_STAGING_PER_REQUEST);
+  const reserveGit = stagingBudget(deps.config.gitStagingBytes, MAX_GIT_BODY_BYTES);
   const modelCalls = new Map<ModelCall, Promise<void>>();
   let closing: Promise<void> | undefined;
   const server = createServer(async (req, res) => {
@@ -30,7 +33,7 @@ export function createProxy(deps: ProxyDeps): Proxy {
         res.end(JSON.stringify({ ok: true }));
       } else if (path.startsWith("/llm/")) {
         const call: ModelCall = {};
-        const handling = handleLlm(req, res, deps, path, call);
+        const handling = handleLlm(req, res, deps, path, call, reserveModel);
         modelCalls.set(call, handling);
         try {
           await handling;
@@ -38,7 +41,7 @@ export function createProxy(deps: ProxyDeps): Proxy {
           modelCalls.delete(call);
         }
       } else if (path.startsWith("/git/")) {
-        await handleGit(req, res, deps, path);
+        await handleGit(req, res, deps, path, reserveGit);
       } else {
         res.writeHead(404, { "content-type": "text/plain" });
         res.end("not found");

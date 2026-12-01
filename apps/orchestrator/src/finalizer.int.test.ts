@@ -33,7 +33,11 @@ describe.skipIf(process.platform === "win32")("run finalization", () => {
   });
 
   beforeEach(async () => {
-    await db.pool.query("TRUNCATE tasks, runs, run_events");
+    await db.pool.query("TRUNCATE tasks, runs, run_events, repo_grants");
+    await db.pool.query(
+      "INSERT INTO repo_grants (owner_id, repo_full_name, installation_id) VALUES ($1, $2, 1)",
+      ["user-1", repo],
+    );
     blobs = new MemoryBlobStore();
     finalizer = new Finalizer({
       pool: db.pool,
@@ -180,6 +184,26 @@ describe.skipIf(process.platform === "win32")("run finalization", () => {
     expect(await getRun(db.pool, runId)).toMatchObject({
       status: "FAILED",
       errorCode: "policy_workflow_change",
+    });
+    await verifyUnpublished(branch);
+  });
+
+  it("fails with repo_grant_revoked if the grant is deleted before Git publication", async () => {
+    const { runId, branch, workerId } = await ready();
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const response = await fetchReal(input, init);
+      if (String(input).includes("/access_tokens") && init?.method === "POST") {
+        await db.pool.query("DELETE FROM repo_grants WHERE owner_id = $1", ["user-1"]);
+      }
+      return response;
+    });
+    expect(await finalizer.attempt(runId, workerId, () => true)).toBe("finished");
+    fetchSpy.mockRestore();
+    expect(await getRun(db.pool, runId)).toMatchObject({
+      status: "FAILED",
+      errorCode: "repo_grant_revoked",
+      resultBranch: null,
+      prUrl: null,
     });
     await verifyUnpublished(branch);
   });

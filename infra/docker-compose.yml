@@ -75,8 +75,16 @@ services:
       SESSION_SECRET: ${SESSION_SECRET:-dev-session-secret-change-me-0123456789}
       DEV_REPOS: ${DEV_REPOS:-acme/sample-repo:1:main}
       # Local stack only: the smoke test and the web UI sign in by name. The API refuses dev login in production.
-      NODE_ENV: development
-      ENABLE_DEV_LOGIN: "true"
+      NODE_ENV: ${NODE_ENV:-development}
+      ENABLE_DEV_LOGIN: ${ENABLE_DEV_LOGIN:-true}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_AUDIENCE: ${OIDC_AUDIENCE:-}
+      OIDC_JWKS_URL: ${OIDC_JWKS_URL:-}
+      OIDC_ALGORITHM: ${OIDC_ALGORITHM:-RS256}
+      OIDC_AUTHORIZED_PARTY: ${OIDC_AUTHORIZED_PARTY:-}
+      API_WRITES_PER_MINUTE: ${API_WRITES_PER_MINUTE:-60}
+      API_SSE_PER_OWNER: ${API_SSE_PER_OWNER:-8}
     depends_on: &app-deps
       migrate: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
@@ -122,6 +130,8 @@ services:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       GIT_UPSTREAM: ${GIT_UPSTREAM:-http://github-mock:8090}
       GIT_UPSTREAM_TOKEN: ${GIT_UPSTREAM_TOKEN:-}
+      PROXY_MODEL_STAGING_MB: ${PROXY_MODEL_STAGING_MB:-256}
+      PROXY_GIT_STAGING_MB: ${PROXY_GIT_STAGING_MB:-64}
     networks: [default, sandboxes]
     healthcheck: *internal-healthcheck
 
@@ -153,7 +163,11 @@ services:
       WEB_URL: ${WEB_URL:-http://127.0.0.1:8000}
       RUN_TOKEN_SECRET: *run-token-secret
       SANDBOX_IMAGE: cloud-agents/sandbox:dev
-      SANDBOX_NETWORK: cloud-agents_sandboxes
+      NODE_ENV: ${NODE_ENV:-development}
+      ENABLE_DEV_LOGIN: ${ENABLE_DEV_LOGIN:-true}
+      SANDBOX_NETWORK: ${COMPOSE_PROJECT_NAME:-cloud-agents}_sandboxes
+      SANDBOX_RUNTIME: ${SANDBOX_RUNTIME:-runc}
+      SANDBOX_DEPLOYMENT_ID: ${SANDBOX_DEPLOYMENT_ID:-${COMPOSE_PROJECT_NAME:-cloud-agents}}
       SANDBOX_GATEWAY_URL: ws://gateway:8080
       SANDBOX_LLM_BASE_URL: http://proxy:8080/llm
       SANDBOX_GIT_BASE_URL: http://proxy:8080/git
@@ -187,7 +201,7 @@ networks:
   default: {}
   # Docker gives sandboxes no route out. Only the proxy and gateway are attached as services.
   sandboxes:
-    name: cloud-agents_sandboxes
+    name: ${COMPOSE_PROJECT_NAME:-cloud-agents}_sandboxes
     internal: true
     driver_opts:
       # Engine 28.0.0+ can leave the bridge without a host address.

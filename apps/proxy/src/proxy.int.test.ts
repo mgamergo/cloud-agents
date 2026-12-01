@@ -16,10 +16,15 @@ import { getRun, transition } from "@ca/db";
 import { seedRun, startTestDb, type TestDb } from "@ca/db/testing";
 import { estimateUsage, nextTurn, sseEvents } from "@ca/mock-model";
 import { createLogger, signRunToken } from "@ca/server-kit";
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from "vitest";
-import { MAX_GIT_BODY_BYTES } from "./body.ts";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { MAX_GIT_BODY_BYTES, MODEL_STAGING_PER_REQUEST } from "./body.ts";
 import { configFromEnv, type ProxyConfig } from "./config.ts";
 import { createProxy } from "./proxy.ts";
+
+vi.mock(import("node:fs/promises"), async (importOriginal) => {
+  const fs = await importOriginal();
+  return { ...fs, rm: vi.fn(fs.rm) };
+});
 
 const exec = promisify(execFile);
 const SECRET = "test-only-run-token-secret-that-is-long-enough";
@@ -261,6 +266,98 @@ it("forwards an authorized Git upload within the limit", async () => {
   expect(await response.text()).toBe("upload-pack result");
   expect(received).toEqual([{ path: `/${REPO}.git/git-upload-pack`, body }]);
 });
+
+it("releases Git staging space even when removing the temporary directory fails", async () => {
+  const gitUpstream = await startUpstream(async (req, res) => {
+    await buffer(req);
+    res.end("upload-pack result");
+  });
+  const { url } = await startProxy({ gitUpstream, gitStagingBytes: MAX_GIT_BODY_BYTES });
+  const upload = () =>
+    fetch(url + UPLOAD_PACK, {
+      method: "POST",
+      headers: { ...bearer(run.token), connection: "close" },
+      body: "0014command=ls-refs\n00010000",
+    });
+  const cleanupError = new Error("forced Git cleanup failure");
+  const loggedError = vi.spyOn(log, "error");
+  let failedPath: Parameters<typeof rm>[0] | undefined;
+  const remove = vi.mocked(rm);
+  remove.mockImplementationOnce(async (path) => {
+    failedPath = path;
+    throw cleanupError;
+  });
+
+  try {
+    const first = await upload();
+    expect(first.status).toBe(200);
+    expect(await first.text()).toBe("upload-pack result");
+    await expect.poll(() => loggedError.mock.lastCall?.[0]).toEqual({ err: cleanupError });
+    const second = await upload();
+    expect(second.status).toBe(200);
+    expect(await second.text()).toBe("upload-pack result");
+  } finally {
+    loggedError.mockRestore();
+    remove.mockReset();
+    if (failedPath !== undefined) await rm(failedPath, { recursive: true, force: true });
+  }
+});
+
+it.each(["model", "git"])(
+  "caps aggregate %s staging and releases capacity when an upload disconnects",
+  async (route) => {
+    const isGit = route === "git";
+    const gitUpstream = await startUpstream((req, res) => {
+      req.resume();
+      res.end("upload-pack result");
+    });
+    const { url, proxy } = await startProxy({
+      gitUpstream,
+      modelStagingBytes: MODEL_STAGING_PER_REQUEST,
+      gitStagingBytes: MAX_GIT_BODY_BYTES,
+    });
+    let incoming: IncomingMessage | undefined;
+    proxy.server.prependOnceListener("request", (req) => {
+      incoming = req;
+    });
+    const path = isGit ? UPLOAD_PACK : COUNT;
+    const headers = {
+      ...bearer(run.token),
+      "content-type": isGit ? "application/x-git-upload-pack-request" : "application/json",
+    };
+    const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+    const writer = writable.getWriter();
+    const controller = new AbortController();
+    const pending = fetch(url + path, {
+      method: "POST",
+      headers,
+      body: readable,
+      duplex: "half",
+      signal: controller.signal,
+    }).catch(() => undefined);
+    const next = () => fetch(url + path, { method: "POST", headers, body: "{}" });
+    try {
+      await writer.write(Uint8Array.of(123));
+      await expect.poll(() => incoming?.readableDidRead).toBe(true);
+      const response = await next();
+      expect(response.status).toBe(503);
+      expect(response.headers.get("retry-after")).toBe("1");
+      expect(await response.json()).toMatchObject({ error: { type: "overloaded_error" } });
+      controller.abort();
+      await expect
+        .poll(async () => {
+          const retry = await next();
+          await retry.text();
+          return retry.status;
+        })
+        .toBe(200);
+    } finally {
+      controller.abort();
+      await writer.abort().catch(() => {});
+      await pending;
+    }
+  },
+);
 
 it.each([
   { route: "mock model", reason: "finished" },

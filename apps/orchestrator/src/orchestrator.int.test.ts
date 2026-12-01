@@ -3,11 +3,12 @@ import * as dbOperations from "@ca/db";
 import { failRun, getRun, releaseLeases, transition } from "@ca/db";
 import type { TestDb } from "@ca/db/testing";
 import { seedRun, startTestDb } from "@ca/db/testing";
-import { FakeProvider } from "@ca/sandbox-provider";
+import { DockerProvider, FakeProvider } from "@ca/sandbox-provider";
 import { createLogger, verifyRunToken } from "@ca/server-kit";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { OrchestratorConfig } from "./config.ts";
 import { Orchestrator } from "./orchestrator.ts";
+import { reapSandboxes } from "./recovery.ts";
 
 let db: TestDb;
 
@@ -26,8 +27,9 @@ beforeEach(async () => {
 function setup(provider = new FakeProvider(), overrides: Partial<OrchestratorConfig> = {}) {
   const config: OrchestratorConfig = {
     workerId: `w-${crypto.randomUUID().slice(0, 8)}`,
+    deploymentId: "test",
     runTokenSecret: "s".repeat(32),
-    sandbox: { image: "img", network: "none", cpu: 1, memoryMb: 256, pidsLimit: 64 },
+    sandbox: { image: "img", network: "none", cpu: 1, memoryMb: 256, pidsLimit: 64, runtime: "runc" },
     sandboxEnv: { gatewayUrl: "ws://gw", llmBaseUrl: "http://llm", gitBaseUrl: "http://git" },
     maxConcurrent: 10,
     perOwnerLimit: 100,
@@ -443,4 +445,38 @@ it("reaps expired orphan and terminal sandboxes while preserving young and activ
     young.sandboxId,
     activeBox.sandboxId,
   ]);
+});
+
+it("reaps an orphan on this deployment and leaves the other deployment's sandbox running", async () => {
+  const local = new DockerProvider({ deploymentId: crypto.randomUUID() });
+  const foreign = new DockerProvider({ deploymentId: crypto.randomUUID() });
+  const spec = {
+    image: "postgres:18-alpine",
+    cmd: ["sleep", "300"],
+    network: "none",
+    cpu: 1,
+    memoryMb: 128,
+    pidsLimit: 64,
+    env: {},
+    labels: {},
+  };
+  const own = await local.create({ ...spec, runId: crypto.randomUUID() });
+  try {
+    const otherRun = crypto.randomUUID();
+    const other = await foreign.create({ ...spec, runId: otherRun });
+    try {
+      await expect(local.create({ ...spec, runId: otherRun })).rejects.toThrow(/different container/);
+      const log = createLogger("deployment-reaper-test");
+      await reapSandboxes(db.pool, local, log, 0, () => true);
+      expect(await local.status(own.sandboxId)).toBe("missing");
+      expect(await foreign.status(other.sandboxId)).toBe("running");
+      expect(await local.list()).toEqual([]);
+      await local.destroy(other.sandboxId);
+      expect(await foreign.status(other.sandboxId)).toBe("running");
+    } finally {
+      await foreign.destroy(other.sandboxId);
+    }
+  } finally {
+    await local.destroy(own.sandboxId);
+  }
 });

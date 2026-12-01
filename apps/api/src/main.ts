@@ -40,6 +40,9 @@ const app = await buildApp({
     cookieSecure: env.COOKIE_SECURE,
     enableDevLogin: env.ENABLE_DEV_LOGIN,
     devRepos: env.DEV_REPOS,
+    oidc: env.oidc,
+    writesPerMinute: env.API_WRITES_PER_MINUTE,
+    ssePerOwner: env.API_SSE_PER_OWNER,
   },
 });
 shutdown.add(() => app.close());

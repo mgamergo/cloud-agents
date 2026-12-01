@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { authorizeRun } from "./auth.ts";
-import { MAX_GIT_BODY_BYTES, refuseOversizedBody } from "./body.ts";
+import { MAX_GIT_BODY_BYTES, refuseOversizedBody, refuseStagingBudget, type stagingBudget } from "./body.ts";
 import type { ProxyDeps } from "./proxy.ts";
 
 const GIT_PATH = /^\/git\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/(info\/refs|git-upload-pack)$/;
@@ -114,6 +114,7 @@ export async function handleGit(
   res: ServerResponse,
   deps: ProxyDeps,
   path: string,
+  reserve: ReturnType<typeof stagingBudget>,
 ): Promise<void> {
   const query = req.url?.slice(path.length) ?? "";
   const push = "git-receive-pack";
@@ -139,8 +140,11 @@ export async function handleGit(
 
   if (Number(req.headers["content-length"]) > MAX_GIT_BODY_BYTES) return refuseOversizedBody(req, res);
   // Stage the upload without buffering it in memory so authorization can be checked before sending any bytes.
-  const dir = await mkdtemp(join(tmpdir(), "ca-git-upload-"));
+  const release = reserve();
+  if (!release) return refuseStagingBudget(req, res);
+  let dir: string | undefined;
   try {
+    dir = await mkdtemp(join(tmpdir(), "ca-git-upload-"));
     const file = join(dir, "body");
     await pipeline(boundedGitBody(req), createWriteStream(file));
     if (!(await authorizeRepo(req, res, deps, repoFullName))) return;
@@ -150,7 +154,11 @@ export async function handleGit(
   } catch (err) {
     if (!(err instanceof OversizedGitBody)) throw err;
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    try {
+      if (dir) await rm(dir, { recursive: true, force: true });
+    } finally {
+      release();
+    }
   }
   await refuseOversizedBody(req, res);
 }

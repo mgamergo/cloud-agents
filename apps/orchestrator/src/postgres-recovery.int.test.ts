@@ -49,6 +49,10 @@ it("keeps heartbeating and finalizes after Postgres disconnects and rejects logi
     url.hostname = "127.0.0.1";
     url.port = String(address.port);
 
+    // Publication rechecks the repo grant, so the seeded owner needs one.
+    await db.pool.query(
+      "INSERT INTO repo_grants (owner_id, repo_full_name, installation_id) VALUES ('user-1', 'acme/widgets', 1)",
+    );
     const { runId: finalizingId } = await seedRun(db.pool);
     const { runId: runningId } = await seedRun(db.pool);
     // A Vitest worker or an IPC channel would keep unref'd timers alive.

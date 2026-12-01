@@ -1,4 +1,5 @@
 import { CreateTaskBody, type RepoList, type RetryResult } from "@ca/contracts";
+import { hasDevRepoAccess, listRepoGrants } from "@ca/db";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { ApiDeps } from "../app.ts";
@@ -19,12 +20,16 @@ const TaskBody = CreateTaskBody.refine(({ prompt }) => !prompt.includes("\0"), {
 
 /** Registers the repository and task routes in an authenticated scope. */
 export function registerTaskRoutes(app: FastifyInstance, { pool, config }: ApiDeps): void {
-  app.get(
-    "/v1/repos",
-    async (): Promise<RepoList> => ({
-      items: config.devRepos.map(({ fullName, defaultBranch }) => ({ fullName, defaultBranch })),
-    }),
-  );
+  app.get("/v1/repos", async (request): Promise<RepoList> => {
+    const { id } = authenticatedUser(request);
+    const grants = hasDevRepoAccess(id, config.enableDevLogin) ? null : await listRepoGrants(pool, id);
+    const allowed = config.devRepos.filter(
+      ({ fullName, installationId }) =>
+        grants === null ||
+        grants.some((grant) => grant.repo === fullName && grant.installationId === String(installationId)),
+    );
+    return { items: allowed.map(({ fullName, defaultBranch }) => ({ fullName, defaultBranch })) };
+  });
 
   app.post("/v1/tasks", async (request, reply) => {
     const { id: ownerId } = authenticatedUser(request);
@@ -32,12 +37,17 @@ export function registerTaskRoutes(app: FastifyInstance, { pool, config }: ApiDe
     const body = TaskBody.parse(request.body);
     const repo = config.devRepos.find(({ fullName }) => fullName === body.repo);
     if (!repo) return sendError(reply, "repo_not_allowed", "this repository is not available");
-    const result = await createTask(pool, {
-      ...body,
-      ownerId,
-      installationId: repo.installationId,
-      idempotencyKey,
-    });
+    const result = await createTask(
+      pool,
+      {
+        ...body,
+        ownerId,
+        installationId: repo.installationId,
+        idempotencyKey,
+      },
+      config.enableDevLogin,
+    );
+    if (!result) return sendError(reply, "repo_not_allowed", "this repository is not available");
     return reply.code(result.replay ? 200 : 201).send(result);
   });
 
@@ -58,7 +68,9 @@ export function registerTaskRoutes(app: FastifyInstance, { pool, config }: ApiDe
   app.post("/v1/tasks/:id/retry", async (request, reply) => {
     const { id: ownerId } = authenticatedUser(request);
     const { id } = TaskParams.parse(request.params);
-    const result = await retryTask(pool, ownerId, id);
+    const result = await retryTask(pool, ownerId, id, config.enableDevLogin);
+    if (result.kind === "repo_not_allowed")
+      return sendError(reply, "repo_not_allowed", "this repository is not available");
     if (result.kind === "not_found") return sendError(reply, "not_found", "task not found");
     if (result.kind === "conflict") return sendError(reply, "conflict", result.message);
     return reply.code(201).send({ runId: result.runId } satisfies RetryResult);

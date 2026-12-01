@@ -49,7 +49,8 @@ beforeAll(async () => {
     tailerRedis,
     blobs: new MemoryBlobStore(),
     log,
-    config: { sessionSecret, cookieSecure: false, enableDevLogin: true, devRepos: [repo] },
+    // The fan-out test opens 12 streams for one owner; the per-owner cap is covered in oidc.int.test.ts.
+    config: { sessionSecret, cookieSecure: false, enableDevLogin: true, devRepos: [repo], ssePerOwner: 16 },
   });
   baseUrl = await app.listen({ port: 0, host: "127.0.0.1" });
 });
