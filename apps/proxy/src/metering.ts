@@ -9,6 +9,9 @@ export type Usage = {
   cacheWriteTokens: number;
 };
 
+// Usage events are small JSON objects. Leave room for text and tool deltas in the same stream.
+export const MAX_SSE_LINE_LENGTH = 1024 * 1024;
+
 const tokenCount = z.number().int().nonnegative().nullish().catch(undefined);
 const usageSchema = z.object({
   input_tokens: tokenCount,
@@ -33,15 +36,27 @@ function mergeUsage(usage?: z.infer<typeof usageSchema> | null, previous?: Usage
 
 /** Reads initial counts from message_start and replaces them with cumulative counts from message_delta. */
 export class SseUsageMeter {
-  #partial = "";
+  // An overlong line is ignored through its next newline. Forwarding and past usage are unaffected.
+  #partial: string | null = "";
   #usage = mergeUsage();
 
   /** Accepts the next decoded chunk, including any partial SSE lines. */
   push(chunk: string): void {
-    const lines = (this.#partial + chunk).split("\n");
-    this.#partial = lines.pop() ?? "";
-    for (const line of lines) {
-      if (!line.startsWith("data:")) continue;
+    let start = 0;
+    while (start < chunk.length) {
+      const end = chunk.indexOf("\n", start);
+      const partEnd = end === -1 ? chunk.length : end;
+      if (this.#partial !== null) {
+        this.#partial =
+          this.#partial.length + partEnd - start <= MAX_SSE_LINE_LENGTH
+            ? this.#partial + chunk.slice(start, partEnd)
+            : null;
+      }
+      if (end === -1) return;
+      const line = this.#partial;
+      this.#partial = "";
+      start = end + 1;
+      if (!line?.startsWith("data:")) continue;
       let data: unknown;
       try {
         data = JSON.parse(line.slice(5));

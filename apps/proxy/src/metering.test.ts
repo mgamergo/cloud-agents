@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SseUsageMeter, usageFromMessage } from "./metering.ts";
+import { MAX_SSE_LINE_LENGTH, SseUsageMeter, usageFromMessage } from "./metering.ts";
 
 describe("SseUsageMeter", () => {
   it("carries partial lines across chunks and keeps the latest cumulative counts", () => {
@@ -42,6 +42,30 @@ describe("SseUsageMeter", () => {
     expect(meter.usage).toEqual({ inputTokens: 0, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 });
     meter.push('data: {"type":"message_delta","usage":{"output_tokens":null}}\n\n');
     expect(meter.usage.outputTokens).toBe(1);
+  });
+
+  it("discards an overlong partial line and resumes metering at the next line", () => {
+    const meter = new SseUsageMeter();
+    const start = 'data: {"type":"message_start","message":{"usage":{"input_tokens":57}}}';
+    meter.push(`${start.padEnd(MAX_SSE_LINE_LENGTH)}\n`);
+    expect(meter.usage.inputTokens).toBe(57);
+
+    const overlong = 'data: {"type":"message_delta","usage":{"input_tokens":99}}';
+    meter.push(overlong.padEnd(MAX_SSE_LINE_LENGTH));
+    meter.push(" ");
+    meter.push("\n");
+    expect(meter.usage.inputTokens).toBe(57);
+
+    meter.push('data: {"type":"message_delta","usage":{"output_tokens":12}}\n');
+    expect(meter.usage).toMatchObject({ inputTokens: 57, outputTokens: 12 });
+  });
+
+  it("discards an overlong complete line and meters later lines in the same chunk", () => {
+    const meter = new SseUsageMeter();
+    const overlong = 'data: {"type":"message_start","message":{"usage":{"input_tokens":99}}}';
+    const delta = 'data: {"type":"message_delta","usage":{"output_tokens":12}}';
+    meter.push(`${overlong.padEnd(MAX_SSE_LINE_LENGTH + 1)}\n${delta}\n`);
+    expect(meter.usage).toMatchObject({ inputTokens: 0, outputTokens: 12 });
   });
 });
 
