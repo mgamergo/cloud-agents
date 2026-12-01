@@ -5,6 +5,8 @@
  *
  *   (default)       inspect the repo; if it is the bundled fixture, fix the bug in src/math.js and test
  *   [mock:noop]     look around, then finish without changes (exercises the empty-diff path)
+ *   [mock:chaos]    pause after cloning, then run the default fixture fix
+ *   [mock:chaos-adoption] use a pause longer than the worker lease
  *   [mock:slow]     run `sleep` forever (exercises cancel, deadlines and stall detection)
  *   [mock:refuse]   stop with stop_reason "refusal"
  *   [mock:workflow] try to add a GitHub Actions workflow (exercises the finalizer's policy check)
@@ -74,11 +76,15 @@ export function nextTurn(req: MockRequest): MockTurn {
     return finish("Added a CI workflow at .github/workflows/ci.yml.");
   }
 
+  const pause = prompt.includes("[mock:chaos-adoption]") ? 45 : prompt.includes("[mock:chaos]") ? 10 : 0;
   switch (turn) {
     case 0:
       return tools(
         say("I'll start by looking at the repository layout and how it is tested."),
-        bash(id(0), "git ls-files | head -50 && cat package.json 2>/dev/null"),
+        bash(
+          id(0),
+          `${pause ? `sleep ${pause} && ` : ""}git ls-files | head -50 && cat package.json 2>/dev/null`,
+        ),
       );
     case 1:
       if (prompt.includes("[mock:noop]") || !lastResult.includes("src/math.js")) {
