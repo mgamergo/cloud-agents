@@ -1,14 +1,13 @@
 import { once } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { finished } from "node:stream/promises";
 import { failRun } from "@ca/db";
 import { serveMock } from "@ca/mock-model";
 import { z } from "zod";
 import { authorizeRun, type RunContext } from "./auth.ts";
+import { MAX_MODEL_BODY_BYTES, refuseOversizedBody } from "./body.ts";
 import { addUsage, SseUsageMeter, type Usage, usageFromMessage } from "./metering.ts";
 import type { ProxyDeps } from "./proxy.ts";
 
-const MAX_BODY_BYTES = 32 * 1024 * 1024;
 const MESSAGE_PATH = "/llm/v1/messages";
 const COUNT_PATH = "/llm/v1/messages/count_tokens";
 const RESPONSE_HEADERS = ["content-type", "request-id", "retry-after", "x-should-retry"];
@@ -30,38 +29,16 @@ function modelError(res: ServerResponse, status: number, type: string, message: 
 }
 
 async function readBody(req: IncomingMessage): Promise<Buffer<ArrayBuffer> | null> {
-  if (Number(req.headers["content-length"]) > MAX_BODY_BYTES) return null;
+  if (Number(req.headers["content-length"]) > MAX_MODEL_BODY_BYTES) return null;
   const chunks: Buffer[] = [];
   let bytes = 0;
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     if (!Buffer.isBuffer(chunk)) throw new Error("expected binary HTTP request body");
     bytes += chunk.length;
-    if (bytes > MAX_BODY_BYTES) return null;
+    if (bytes > MAX_MODEL_BODY_BYTES) return null;
     chunks.push(chunk);
   }
   return Buffer.concat(chunks, bytes);
-}
-
-async function refuseOversizedBody(req: IncomingMessage, res: ServerResponse): Promise<void> {
-  const body = JSON.stringify({
-    type: "error",
-    error: { type: "invalid_request_error", message: "request body too large" },
-  });
-  res.writeHead(413, {
-    "content-type": "application/json",
-    "content-length": Buffer.byteLength(body),
-    connection: "close",
-  });
-  res.write(body);
-  // Discard the upload while the client reads the 413. Closing with unread bytes can reset the socket.
-  res.once("finish", () => req.destroy());
-  req.resume();
-  try {
-    await finished(req, { cleanup: true });
-  } catch (err) {
-    if (!res.destroyed) throw err;
-  }
-  res.end();
 }
 
 async function authorizeModelCall(

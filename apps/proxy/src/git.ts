@@ -6,11 +6,24 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { authorizeRun } from "./auth.ts";
+import { MAX_GIT_BODY_BYTES, refuseOversizedBody } from "./body.ts";
 import type { ProxyDeps } from "./proxy.ts";
 
 const GIT_PATH = /^\/git\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/(info\/refs|git-upload-pack)$/;
 const REQUEST_HEADERS = ["content-type", "content-encoding", "accept", "git-protocol", "user-agent"];
 const RESPONSE_HEADERS = ["content-type", "cache-control"];
+
+class OversizedGitBody extends Error {}
+
+async function* boundedGitBody(req: IncomingMessage): AsyncGenerator<Buffer> {
+  let bytes = 0;
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    if (!Buffer.isBuffer(chunk)) throw new Error("expected binary HTTP request body");
+    bytes += chunk.length;
+    if (bytes > MAX_GIT_BODY_BYTES) throw new OversizedGitBody();
+    yield chunk;
+  }
+}
 
 function respond(res: ServerResponse, status: number, message: string): void {
   res.writeHead(status, { "content-type": "text/plain" });
@@ -119,15 +132,20 @@ export async function handleGit(
   const upstreamPath = `/${repoFullName}.git/${service}${query}`;
   if (method === "GET") return forwardGit(req, res, deps.config, upstreamPath);
 
+  if (Number(req.headers["content-length"]) > MAX_GIT_BODY_BYTES) return refuseOversizedBody(req, res);
   // Stage the upload without buffering it in memory so authorization can be checked before sending any bytes.
   const dir = await mkdtemp(join(tmpdir(), "ca-git-upload-"));
   try {
     const file = join(dir, "body");
-    await pipeline(req.iterator({ destroyOnReturn: false }), createWriteStream(file));
+    await pipeline(boundedGitBody(req), createWriteStream(file));
     if (!(await authorizeRepo(req, res, deps, repoFullName))) return;
     await using body = createReadStream(file);
     await forwardGit(req, res, deps.config, upstreamPath, body);
+    return;
+  } catch (err) {
+    if (!(err instanceof OversizedGitBody)) throw err;
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+  await refuseOversizedBody(req, res);
 }

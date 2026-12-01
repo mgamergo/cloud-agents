@@ -17,6 +17,7 @@ import { seedRun, startTestDb, type TestDb } from "@ca/db/testing";
 import { estimateUsage, nextTurn, sseEvents } from "@ca/mock-model";
 import { createLogger, signRunToken } from "@ca/server-kit";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from "vitest";
+import { MAX_GIT_BODY_BYTES } from "./body.ts";
 import { configFromEnv, type ProxyConfig } from "./config.ts";
 import { createProxy } from "./proxy.ts";
 
@@ -208,6 +209,57 @@ it("returns HTTP 413 for a 33 MiB model request", async () => {
   expect(response.status).toBe(413);
   expect(response.headers.get("connection")).toBe("close");
   expect(await response.json()).toMatchObject({ error: { type: "invalid_request_error" } });
+});
+
+it("rejects oversized chunked Git uploads before forwarding any bytes", async () => {
+  let upstreamRequests = 0;
+  const gitUpstream = await startUpstream((req, res) => {
+    upstreamRequests += 1;
+    req.resume();
+    res.end();
+  });
+  const { url } = await startProxy({ gitUpstream });
+  const chunk = Buffer.alloc(64 * 1024);
+  let remaining = MAX_GIT_BODY_BYTES + 1;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      const size = Math.min(chunk.length, remaining);
+      controller.enqueue(chunk.subarray(0, size));
+      remaining -= size;
+      if (remaining === 0) controller.close();
+    },
+  });
+  const response = await fetch(url + UPLOAD_PACK, {
+    method: "POST",
+    headers: { ...bearer(run.token), "content-type": "application/x-git-upload-pack-request" },
+    body,
+    duplex: "half",
+  });
+  expect(response.status).toBe(413);
+  expect(response.headers.get("connection")).toBe("close");
+  expect(await response.json()).toEqual({
+    type: "error",
+    error: { type: "invalid_request_error", message: "request body too large" },
+  });
+  expect(upstreamRequests).toBe(0);
+});
+
+it("forwards an authorized Git upload within the limit", async () => {
+  const received: { path: string | undefined; body: string }[] = [];
+  const gitUpstream = await startUpstream(async (req, res) => {
+    received.push({ path: req.url, body: (await buffer(req)).toString() });
+    res.end("upload-pack result");
+  });
+  const { url } = await startProxy({ gitUpstream });
+  const body = "0014command=ls-refs\n00010000";
+  const response = await fetch(url + UPLOAD_PACK, {
+    method: "POST",
+    headers: { ...bearer(run.token), "content-type": "application/x-git-upload-pack-request" },
+    body,
+  });
+  expect(response.status).toBe(200);
+  expect(await response.text()).toBe("upload-pack result");
+  expect(received).toEqual([{ path: `/${REPO}.git/git-upload-pack`, body }]);
 });
 
 it.each([
