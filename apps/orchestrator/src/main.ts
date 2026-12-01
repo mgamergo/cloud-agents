@@ -3,6 +3,7 @@ import { DockerProvider } from "@ca/sandbox-provider";
 import { createLogger, loadEnv, onShutdown } from "@ca/server-kit";
 import { z } from "zod";
 import { configFromEnv } from "./config.ts";
+import { finalizerFromEnv } from "./finalizer-config.ts";
 import { Orchestrator } from "./orchestrator.ts";
 
 const { DATABASE_URL: databaseUrl } = loadEnv({ DATABASE_URL: z.string().min(1) });
@@ -13,7 +14,8 @@ const pool = createPool(databaseUrl, {
   onError: (err) => log.error({ err }, "postgres idle client error"),
 });
 const provider = new DockerProvider();
-const orchestrator = new Orchestrator({ pool, databaseUrl, provider, log, config });
+const finalizer = finalizerFromEnv(pool, log);
+const orchestrator = new Orchestrator({ pool, databaseUrl, provider, log, config, finalizer });
 
 // Registered before start(): a SIGTERM during startup must still release the leases claimed so far.
 onShutdown(log).add(async () => {
