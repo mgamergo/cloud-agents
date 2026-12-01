@@ -47,6 +47,10 @@ can commit after the last check for a GitHub request, in which case the request 
 complete. To fully revoke access, delete the grant, cancel active runs, wait for any runs already
 finalizing to settle, and close any PR and delete any branch they left behind.
 
+For `dev:` owners, deleting the grant does not revoke access while dev login is enabled in the API or
+the orchestrator. Disable dev login in both processes to revoke that access. Dev login only starts with
+`NODE_ENV` set to `development` or `test`, so this applies to local and test stacks only.
+
 Previously queued tasks outside the dev namespace need explicit grants. On a local stack with dev
 login enabled for both API and orchestrator, the catalog gives dev users their existing repo access.
 

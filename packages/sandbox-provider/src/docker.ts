@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import Docker from "dockerode";
 import {
   DEFAULT_DEPLOYMENT_ID,
@@ -7,6 +8,9 @@ import {
   type SandboxSpec,
   type SandboxStatus,
 } from "./types.ts";
+
+// Covers a cold image start on a busy CI runner; a broken runtime fails fast on its own.
+const PROBE_DEADLINE_MS = 60_000;
 
 /** Gives retries for the same run a deterministic container name. */
 export function containerName(runId: string): string {
@@ -66,8 +70,18 @@ export class DockerProvider implements SandboxProvider {
       });
       try {
         await probe.start();
-        const result = await probe.wait();
-        if (result.StatusCode !== 0) throw new Error("runtime startup probe exited unsuccessfully");
+        // wait() is one long-poll request and would hit the client's per-request timeout on a busy
+        // daemon, so poll short inspects against an overall deadline instead.
+        const deadline = Date.now() + PROBE_DEADLINE_MS;
+        for (;;) {
+          const { State } = await probe.inspect();
+          if (State.Status === "exited" || State.Status === "dead") {
+            if (State.ExitCode !== 0) throw new Error("runtime startup probe exited unsuccessfully");
+            break;
+          }
+          if (Date.now() >= deadline) throw new Error("runtime startup probe did not finish in time");
+          await delay(250);
+        }
       } finally {
         await probe.remove({ force: true, v: true });
       }

@@ -41,6 +41,7 @@ it.each([
 ])(
   "probes $runtime and removes the container (start error: $startError)",
   async ({ runtime, startError }) => {
+    let inspects = 0;
     const requests: (string | undefined)[] = [];
     let createPayload: unknown;
     await withDocker(
@@ -59,8 +60,10 @@ it.each([
             if (startError) res.writeHead(500).end(JSON.stringify({ message: "runsc binary not found" }));
             else res.writeHead(204).end();
             return;
-          case "/containers/probe/wait":
-            res.end(JSON.stringify({ StatusCode: 0 }));
+          case "/containers/probe/json":
+            // Running on the first inspect, so the probe has to poll until the container exits.
+            inspects += 1;
+            res.end(JSON.stringify({ State: { Status: inspects > 1 ? "exited" : "running", ExitCode: 0 } }));
             return;
           default:
             res.writeHead(req.method === "DELETE" ? 204 : 404).end();
