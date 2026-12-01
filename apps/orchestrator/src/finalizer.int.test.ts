@@ -1,0 +1,237 @@
+import { objectKeys } from "@ca/contracts";
+import { getRun, releaseLeases, transition } from "@ca/db";
+import { seedRun, startTestDb, type TestDb } from "@ca/db/testing";
+import { FakeProvider } from "@ca/sandbox-provider";
+import { createLogger, MemoryBlobStore } from "@ca/server-kit";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { configFromEnv } from "./config.ts";
+import { resultBranch } from "./finalize-git.ts";
+import { Finalizer } from "./finalizer.ts";
+import { fixPatch, repo, testRepository, workflowPatch } from "./finalizer-test-repo.ts";
+import { Orchestrator } from "./orchestrator.ts";
+
+describe.skipIf(process.platform === "win32")("run finalization", () => {
+  let db: TestDb;
+  let remote: Awaited<ReturnType<typeof testRepository>>;
+  let blobs: MemoryBlobStore;
+  let finalizer: Finalizer;
+  const fetchReal = globalThis.fetch;
+  const log = createLogger("finalizer-test");
+  log.level = "silent";
+
+  beforeAll(async () => {
+    db = await startTestDb();
+    remote = await testRepository();
+  });
+
+  afterAll(async () => {
+    try {
+      await remote?.close();
+    } finally {
+      await db?.stop();
+    }
+  });
+
+  beforeEach(async () => {
+    await db.pool.query("TRUNCATE tasks, runs, run_events");
+    blobs = new MemoryBlobStore();
+    finalizer = new Finalizer({
+      pool: db.pool,
+      github: remote.github,
+      blobs,
+      log,
+      webUrl: "https://cloud-agents.example.com",
+    });
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  function replica(now = () => 0) {
+    const config = configFromEnv({ RUN_TOKEN_SECRET: "test-secret".padEnd(32, "0") });
+    const provider = new FakeProvider();
+    const orch = new Orchestrator({
+      pool: db.pool,
+      databaseUrl: db.url,
+      provider,
+      config,
+      finalizer,
+      log,
+      now,
+    });
+    return { orch, provider, workerId: config.workerId };
+  }
+
+  async function ready(patch: string | null = fixPatch, now?: () => number) {
+    const worker = replica(now);
+    const { runId } = await seedRun(db.pool, { repo, prompt: "Make add() add the inputs" });
+    await worker.orch.claimOnce();
+    await worker.orch.idle();
+    const started = await transition(db.pool, { runId, to: "RUNNING", workerId: worker.workerId });
+    expect(started).not.toBeNull();
+
+    const transcriptObjectKey = objectKeys.transcript(runId);
+    const diffObjectKey = patch === null ? null : objectKeys.diff(runId);
+    const event = {
+      runId,
+      seq: 1,
+      ts: new Date().toISOString(),
+      type: "log",
+      ephemeral: false,
+      payload: { level: "info", message: "recovered from transcript" },
+    };
+    await blobs.put(transcriptObjectKey, `${JSON.stringify(event)}\n`);
+    if (patch !== null && diffObjectKey) await blobs.put(diffObjectKey, patch);
+    const done = await transition(db.pool, {
+      runId,
+      to: "FINALIZING",
+      set: {
+        transcriptObjectKey,
+        diffObjectKey,
+        baseSha: remote.baseSha,
+        summary: "Fix addition",
+        changedFiles: [],
+      },
+    });
+    expect(done).not.toBeNull();
+    return { ...worker, runId, branch: resultBranch(runId) };
+  }
+
+  async function verifySuccess(runId: string, branch: string) {
+    const run = await getRun(db.pool, runId);
+    expect(run).toMatchObject({
+      status: "SUCCEEDED",
+      resultBranch: branch,
+      prUrl: expect.stringMatching(/\/pull\/\d+$/),
+    });
+    expect(await remote.pulls(branch)).toMatchObject([
+      {
+        draft: true,
+        html_url: run?.prUrl,
+        title: "[agent] Fix addition",
+        body: expect.stringContaining("src/math.js"),
+      },
+    ]);
+  }
+
+  async function verifyUnpublished(branch: string) {
+    expect(await remote.git("for-each-ref", "--format=%(refname)", `refs/heads/${branch}`)).toBe("");
+    expect(await remote.pulls(branch)).toEqual([]);
+  }
+
+  it("finalizes an owned run, records the PR, and reconciles missing transcript events", async () => {
+    const { orch, runId, branch, provider } = await ready();
+    await orch.reconcile(runId);
+    await verifySuccess(runId, branch);
+    expect(provider.byRunId(runId)).toBeUndefined();
+    const { rows } = await db.pool.query("SELECT payload FROM run_events WHERE run_id = $1", [runId]);
+    expect(rows).toEqual([{ payload: { level: "info", message: "recovered from transcript" } }]);
+  });
+
+  it("converges when finalize runs concurrently and then again after success", async () => {
+    const { runId, branch, workerId } = await ready();
+    const results = await Promise.all([
+      finalizer.attempt(runId, workerId, () => true),
+      finalizer.attempt(runId, workerId, () => true),
+    ]);
+    expect(results.sort()).toEqual(["finished", "lost"]);
+    expect(await finalizer.attempt(runId, workerId, () => true)).toBe("lost");
+    await verifySuccess(runId, branch);
+    const { rows } = await db.pool.query("SELECT type FROM run_events WHERE run_id = $1", [runId]);
+    expect(rows).toEqual([{ type: "log" }]);
+  });
+
+  it("adopts an expired run interrupted between push and PR creation and reuses the commit", async () => {
+    const { runId, branch, workerId } = await ready();
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      if (String(input).endsWith("/pulls") && init?.method === "POST") throw new Error("connection lost");
+      return fetchReal(input, init);
+    });
+    expect(await finalizer.attempt(runId, workerId, () => true)).toBe("retry");
+    fetchSpy.mockRestore();
+    expect(await getRun(db.pool, runId)).toMatchObject({ status: "FINALIZING", prUrl: null });
+    const pushed = await remote.git("rev-parse", `refs/heads/${branch}`);
+    expect(await remote.pulls(branch)).toEqual([]);
+
+    await releaseLeases(db.pool, workerId, [runId]);
+    const adopted = replica();
+    await adopted.orch.claimOnce();
+    await adopted.orch.idle();
+    await verifySuccess(runId, branch);
+    expect(await getRun(db.pool, runId)).toMatchObject({ workerId: adopted.workerId });
+    expect(await remote.git("rev-parse", `refs/heads/${branch}`)).toBe(pushed);
+  });
+
+  it("fails policy violations before publishing even when the sandbox omitted the changed path", async () => {
+    const { orch, runId, branch } = await ready(workflowPatch);
+    await orch.reconcile(runId);
+    expect(await getRun(db.pool, runId)).toMatchObject({
+      status: "FAILED",
+      errorCode: "policy_workflow_change",
+    });
+    await verifyUnpublished(branch);
+  });
+
+  it("a finalizer that loses its lease during the pull lookup publishes nothing", async () => {
+    const { runId, branch, workerId } = await ready();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const response = await fetchReal(input, init);
+      if (String(input).includes("/pulls?") && init?.method === "GET") {
+        await db.pool.query("UPDATE runs SET worker_id = 'new-owner' WHERE id = $1", [runId]);
+      }
+      return response;
+    });
+    expect(await finalizer.attempt(runId, workerId, () => true)).toBe("lost");
+    vi.restoreAllMocks();
+    expect(await getRun(db.pool, runId)).toMatchObject({
+      status: "FINALIZING",
+      workerId: "new-owner",
+      prUrl: null,
+    });
+    await verifyUnpublished(branch);
+  });
+
+  it("a finalizer whose lease expires during PR creation cannot record the result", async () => {
+    const { runId, branch, workerId } = await ready();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const response = await fetchReal(input, init);
+      if (String(input).endsWith("/pulls") && init?.method === "POST") {
+        await releaseLeases(db.pool, workerId, [runId]);
+      }
+      return response;
+    });
+    expect(await finalizer.attempt(runId, workerId, () => true)).toBe("lost");
+    vi.restoreAllMocks();
+    expect(await getRun(db.pool, runId)).toMatchObject({
+      status: "FINALIZING",
+      prUrl: null,
+      resultBranch: null,
+    });
+    expect(await remote.pulls(branch)).toMatchObject([{ draft: true }]);
+  });
+
+  it("retries a transient GitHub response in place through the heartbeat", async () => {
+    let now = 0;
+    const { orch, runId, branch } = await ready(fixPatch, () => now);
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(null, { status: 503 }));
+    await orch.reconcile(runId);
+    expect(await getRun(db.pool, runId)).toMatchObject({ status: "FINALIZING", errorCode: null });
+    fetchSpy.mockRestore();
+    await verifyUnpublished(branch);
+    now = 2_000;
+    await orch.heartbeatOnce();
+    await orch.idle();
+    await verifySuccess(runId, branch);
+    const { rows } = await db.pool.query("SELECT attempt FROM runs");
+    expect(rows).toEqual([{ attempt: 1 }]);
+  });
+
+  it("succeeds without publishing when there is no diff", async () => {
+    const { orch, runId, branch } = await ready(null);
+    await orch.reconcile(runId);
+    expect(await getRun(db.pool, runId)).toMatchObject({
+      status: "SUCCEEDED",
+      prUrl: null,
+      resultBranch: null,
+    });
+    await verifyUnpublished(branch);
+  });
+});
