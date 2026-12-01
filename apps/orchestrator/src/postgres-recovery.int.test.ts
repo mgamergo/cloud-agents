@@ -90,9 +90,6 @@ it("keeps heartbeating and finalizes after Postgres disconnects and rejects logi
           .toBe(`fake-${runId}`);
         expect(await transition(db.pool, { runId, to: "RUNNING" })).not.toBeNull();
       }
-      const lease = (await getRun(db.pool, runningId))?.leaseExpiresAt?.getTime();
-      expect(lease).toBeDefined();
-
       await disconnect();
       expect(
         await transition(db.pool, {
@@ -106,6 +103,9 @@ it("keeps heartbeating and finalizes after Postgres disconnects and rejects logi
       recovering = true;
       await listen(address.port);
       await waitForLog('"code":"57P03"', listener);
+      // Baseline taken mid-outage (this pool bypasses the proxy), so only a post-recovery heartbeat can beat it.
+      const lease = (await getRun(db.pool, runningId))?.leaseExpiresAt?.getTime();
+      expect(lease).toBeDefined();
       recovering = false;
 
       assertAlive();
