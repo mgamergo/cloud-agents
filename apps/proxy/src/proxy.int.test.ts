@@ -16,10 +16,15 @@ import { getRun, transition } from "@ca/db";
 import { seedRun, startTestDb, type TestDb } from "@ca/db/testing";
 import { estimateUsage, nextTurn, sseEvents } from "@ca/mock-model";
 import { createLogger, signRunToken } from "@ca/server-kit";
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { MAX_GIT_BODY_BYTES, MODEL_STAGING_PER_REQUEST } from "./body.ts";
 import { configFromEnv, type ProxyConfig } from "./config.ts";
 import { createProxy } from "./proxy.ts";
+
+vi.mock(import("node:fs/promises"), async (importOriginal) => {
+  const fs = await importOriginal();
+  return { ...fs, rm: vi.fn(fs.rm) };
+});
 
 const exec = promisify(execFile);
 const SECRET = "test-only-run-token-secret-that-is-long-enough";
@@ -260,6 +265,42 @@ it("forwards an authorized Git upload within the limit", async () => {
   expect(response.status).toBe(200);
   expect(await response.text()).toBe("upload-pack result");
   expect(received).toEqual([{ path: `/${REPO}.git/git-upload-pack`, body }]);
+});
+
+it("releases Git staging space even when removing the temporary directory fails", async () => {
+  const gitUpstream = await startUpstream(async (req, res) => {
+    await buffer(req);
+    res.end("upload-pack result");
+  });
+  const { url } = await startProxy({ gitUpstream, gitStagingBytes: MAX_GIT_BODY_BYTES });
+  const upload = () =>
+    fetch(url + UPLOAD_PACK, {
+      method: "POST",
+      headers: { ...bearer(run.token), connection: "close" },
+      body: "0014command=ls-refs\n00010000",
+    });
+  const cleanupError = new Error("forced Git cleanup failure");
+  const loggedError = vi.spyOn(log, "error");
+  let failedPath: Parameters<typeof rm>[0] | undefined;
+  const remove = vi.mocked(rm);
+  remove.mockImplementationOnce(async (path) => {
+    failedPath = path;
+    throw cleanupError;
+  });
+
+  try {
+    const first = await upload();
+    expect(first.status).toBe(200);
+    expect(await first.text()).toBe("upload-pack result");
+    await expect.poll(() => loggedError.mock.lastCall?.[0]).toEqual({ err: cleanupError });
+    const second = await upload();
+    expect(second.status).toBe(200);
+    expect(await second.text()).toBe("upload-pack result");
+  } finally {
+    loggedError.mockRestore();
+    remove.mockReset();
+    if (failedPath !== undefined) await rm(failedPath, { recursive: true, force: true });
+  }
 });
 
 it.each(["model", "git"])(

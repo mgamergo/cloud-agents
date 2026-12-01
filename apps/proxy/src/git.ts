@@ -154,8 +154,11 @@ export async function handleGit(
   } catch (err) {
     if (!(err instanceof OversizedGitBody)) throw err;
   } finally {
-    if (dir) await rm(dir, { recursive: true, force: true });
-    release();
+    try {
+      if (dir) await rm(dir, { recursive: true, force: true });
+    } finally {
+      release();
+    }
   }
   await refuseOversizedBody(req, res);
 }
