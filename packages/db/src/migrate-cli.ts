@@ -6,7 +6,7 @@ if (!url) {
   console.error("DATABASE_URL is required");
   process.exit(1);
 }
-const pool = createPool(url, { max: 1, application: "migrate" });
+const pool = createPool(url, { max: 1, application: "migrate", queryTimeoutMs: 0 });
 try {
   const applied = await migrate(pool);
   console.log(applied.length ? `applied: ${applied.join(", ")}` : "schema is up to date");

@@ -1,6 +1,7 @@
 export * from "./claim.ts";
 export * from "./fail.ts";
 export * from "./leases.ts";
+export * from "./listener.ts";
 export * from "./migrate.ts";
 export * from "./pool.ts";
 export * from "./runs.ts";

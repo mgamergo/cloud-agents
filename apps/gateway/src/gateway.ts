@@ -1,7 +1,7 @@
 import { createServer, type Server } from "node:http";
 import { setTimeout as delay } from "node:timers/promises";
 import { CloseCode, type GatewayToSandbox, type RunStatus } from "@ca/contracts";
-import { getRun, type Pool } from "@ca/db";
+import { getRun, type Pool, PostgresListener } from "@ca/db";
 import {
   type BlobStore,
   drainHttp,
@@ -13,7 +13,6 @@ import {
 } from "@ca/server-kit";
 import { WebSocketServer } from "ws";
 import { handleArtifact } from "./artifacts.ts";
-import { CancelListener } from "./cancel-listener.ts";
 import { SandboxConnection } from "./connection.ts";
 import { ProgressTracker } from "./progress.ts";
 
@@ -45,16 +44,18 @@ export async function createGateway(deps: GatewayDeps): Promise<Gateway> {
   progress.start();
 
   const connections = new Set<SandboxConnection>();
-  const cancels = new CancelListener(
+  const cancels = new PostgresListener({
     databaseUrl,
+    name: "gateway-cancel",
+    channels: ["run_cancel"],
     log,
-    (runId) => {
+    onNotify: (_, runId) => {
       for (const connection of connections) {
         if (connection.runId === runId) connection.cancel();
       }
     },
-    () => void reconcileCancels(),
-  );
+    onSubscribed: () => void reconcileCancels(),
+  });
   let closing = false;
   // NOTIFY is not replayed, so a cancel committed while the listener was down is only found by this query.
   // It retries with backoff until it succeeds: the subscription is already up and will not call us again.

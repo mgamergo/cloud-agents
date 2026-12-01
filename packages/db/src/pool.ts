@@ -10,7 +10,7 @@ pg.types.setTypeParser(pg.types.builtins.INT8, (v) => Number(v));
 
 export function createPool(
   connectionString: string,
-  opts: { max?: number; application?: string; onError?: (err: Error) => void } = {},
+  opts: { max?: number; application?: string; queryTimeoutMs?: number; onError?: (err: Error) => void } = {},
 ): Pool {
   const pool = new pg.Pool({
     connectionString,
@@ -18,6 +18,9 @@ export function createPool(
     application_name: opts.application ?? "cloud-agents",
     // Fail fast instead of queueing forever when Postgres is unreachable.
     connectionTimeoutMillis: 5_000,
+    query_timeout: opts.queryTimeoutMs ?? 10_000,
+    keepAlive: true,
+    keepAliveInitialDelayMillis: 10_000,
   });
   // An idle client that loses its connection emits "error" on the pool. Without a listener, Node treats it
   // as an uncaught exception and the process dies. The pool has already discarded the broken client.
@@ -28,15 +31,28 @@ export function createPool(
 /** Runs `fn` in a transaction. Commits on success, rolls back on any throw. */
 export async function withTx<T>(pool: Pool, fn: (tx: Client) => Promise<T>): Promise<T> {
   const client = await pool.connect();
+  let connectionError: Error | undefined;
+  let discard = false;
+  const onError = (err: Error) => {
+    connectionError ??= err;
+  };
+  // pg-pool removes its idle error listener when connect() hands out the client.
+  client.on("error", onError);
   try {
     await client.query("BEGIN");
     const result = await fn(client);
+    if (connectionError) throw connectionError;
     await client.query("COMMIT");
     return result;
   } catch (err) {
-    await client.query("ROLLBACK").catch(() => {});
+    if (!connectionError) {
+      await client.query("ROLLBACK").catch(() => {
+        discard = true;
+      });
+    }
     throw err;
   } finally {
-    client.release();
+    client.off("error", onError);
+    client.release(discard || connectionError !== undefined);
   }
 }

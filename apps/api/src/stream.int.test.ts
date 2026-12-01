@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { ApiError, CreateTaskResult, type RunEvent, SSE_EVENTS, StatusChange, TaskList } from "@ca/contracts";
-import { transition } from "@ca/db";
+import { PostgresListener, transition } from "@ca/db";
 import { startTestDb, type TestDb } from "@ca/db/testing";
 import {
   appendEvent,
@@ -17,7 +17,6 @@ import { SignJWT } from "jose";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { buildApp } from "./app.ts";
 import { SESSION_COOKIE } from "./auth.ts";
-import { StatusBus } from "./live/status-bus.ts";
 import { RunTailer } from "./live/tailer.ts";
 
 type SseEvent = { id?: number; event: string; data: unknown };
@@ -432,9 +431,9 @@ it("dashboard signals resync for runs created and finished during a LISTEN outag
   expect(StatusChange.parse((await stream.next(isOwnStatus)).data).status).toBe("QUEUED");
 
   const resume = deferred();
-  const start = StatusBus.prototype.start;
-  const reconnect = vi.spyOn(StatusBus.prototype, "start").mockImplementation(async function (
-    this: StatusBus,
+  const start = PostgresListener.prototype.start;
+  const reconnect = vi.spyOn(PostgresListener.prototype, "start").mockImplementation(async function (
+    this: PostgresListener,
   ) {
     await resume.promise;
     await start.call(this);
@@ -442,7 +441,7 @@ it("dashboard signals resync for runs created and finished during a LISTEN outag
   try {
     const { rows } = await db.pool.query<{ terminated: boolean }>(
       `SELECT pg_terminate_backend(pid, 500) AS terminated FROM pg_stat_activity
-        WHERE pid <> pg_backend_pid() AND query = 'LISTEN run_status'`,
+        WHERE application_name = 'api-status' AND query = 'LISTEN "run_status"'`,
     );
     expect(rows).toEqual([{ terminated: true }]);
     await expect.poll(() => reconnect.mock.calls.length, { timeout: 5000 }).toBe(1);

@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { isTerminal, type RunStatus } from "@ca/contracts";
-import type { FailArgs, OverdueReason, Pool, RunRow } from "@ca/db";
+import type { FailArgs, OverdueReason, Pool, PostgresListener, RunRow } from "@ca/db";
 import {
   adoptExpired,
   claimNext,
@@ -21,7 +21,7 @@ import { signRunToken } from "@ca/server-kit";
 import type { OrchestratorConfig } from "./config.ts";
 import { SelfFence } from "./fence.ts";
 import type { Finalizer } from "./finalizer.ts";
-import { NotificationListener } from "./notifications.ts";
+import { listenForRuns } from "./notifications.ts";
 import { reapSandboxes, recoveryAction } from "./recovery.ts";
 
 /** Dependencies for one orchestrator replica. */
@@ -52,7 +52,7 @@ export class Orchestrator {
   private readonly deps: OrchestratorDeps;
   private readonly owned = new Map<string, Owned>();
   private readonly fence: SelfFence;
-  private readonly listener: NotificationListener;
+  private readonly listener: PostgresListener;
   private readonly inFlight = new Set<Promise<unknown>>();
   private readonly reconciling = new Map<string, Promise<void>>();
   private readonly provisioning = new Set<string>();
@@ -65,7 +65,7 @@ export class Orchestrator {
   constructor(deps: OrchestratorDeps) {
     this.deps = deps;
     this.fence = new SelfFence(deps.config.selfFenceMs, deps.now);
-    this.listener = new NotificationListener(
+    this.listener = listenForRuns(
       deps.databaseUrl,
       deps.log,
       ({ channel, runId }) => {

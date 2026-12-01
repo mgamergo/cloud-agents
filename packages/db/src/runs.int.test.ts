@@ -1,6 +1,9 @@
+import { createConnection, createServer, type Socket } from "node:net";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { PostgresListener } from "./listener.ts";
 import { migrate } from "./migrate.ts";
+import { createPool, withTx } from "./pool.ts";
 import { getRun, transition } from "./runs.ts";
 import { seedRun, startTestDb, type TestDb } from "./testing.ts";
 
@@ -17,6 +20,98 @@ describe("migrations", () => {
     const results = await Promise.all([migrate(db.pool), migrate(db.pool), migrate(db.pool)]);
     expect(results.flat()).toEqual([]);
   });
+});
+
+it("discards a transaction connection terminated between queries and keeps serving queries", async () => {
+  await expect(
+    withTx(db.pool, async (tx) => {
+      const { rows } = await tx.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+      const killed = await db.pool.query("SELECT pg_terminate_backend($1, 1000) AS terminated", [
+        rows[0]?.pid,
+      ]);
+      expect(killed.rows).toEqual([{ terminated: true }]);
+    }),
+  ).rejects.toThrow(/terminating connection due to administrator command|connection terminated/i);
+  expect((await db.pool.query("SELECT 1 AS ok")).rows).toEqual([{ ok: 1 }]);
+});
+
+it("times out a stalled pooled query and replaces its connection", async () => {
+  const pool = createPool(db.url, { max: 1, queryTimeoutMs: 500 });
+  try {
+    const { rows } = await pool.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+    await expect(pool.query("SELECT pg_sleep(5)")).rejects.toThrow("Query read timeout");
+    const next = await pool.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+    expect(next.rows).toHaveLength(1);
+    expect(next.rows[0]?.pid).not.toEqual(rows[0]?.pid);
+  } finally {
+    await pool.end();
+  }
+});
+
+it("reconnects and receives notifications after a terminated backend and a stalled reconnect", async () => {
+  const databaseUrl = new URL(db.url);
+  const sockets = new Set<Socket>();
+  let stall = false;
+  const proxy = createServer((client) => {
+    sockets.add(client);
+    client.on("close", () => sockets.delete(client));
+    client.on("error", () => client.destroy());
+    if (stall) return;
+    const upstream = createConnection(Number(databaseUrl.port), databaseUrl.hostname);
+    upstream.on("error", () => client.destroy());
+    upstream.on("close", () => client.destroy());
+    client.on("close", () => upstream.destroy());
+    client.pipe(upstream).pipe(client);
+  });
+  const port = await new Promise<number>((resolve, reject) => {
+    proxy.once("error", reject);
+    proxy.listen(0, "127.0.0.1", () => {
+      const addr = proxy.address();
+      if (addr && typeof addr !== "string") resolve(addr.port);
+      else reject(new Error("Postgres test proxy is not listening on TCP"));
+    });
+  });
+  const proxyUrl = new URL(databaseUrl);
+  proxyUrl.hostname = "127.0.0.1";
+  proxyUrl.port = String(port);
+  const onSubscribed = vi.fn();
+  const onNotify = vi.fn();
+  const warn = vi.fn();
+  const listener = new PostgresListener({
+    databaseUrl: proxyUrl.href,
+    name: "test-reconnecting-listener",
+    channels: ["run_queued", "run_cancel"],
+    log: { warn, info: vi.fn() },
+    onSubscribed,
+    onNotify,
+  });
+  try {
+    await listener.start();
+    expect(onSubscribed.mock.calls).toEqual([[false]]);
+    stall = true;
+    const terminated = await db.pool.query(
+      "SELECT pg_terminate_backend(pid, 1000) AS terminated FROM pg_stat_activity WHERE application_name = $1",
+      ["test-reconnecting-listener"],
+    );
+    expect(terminated.rows).toEqual([{ terminated: true }]);
+    await expect.poll(() => warn.mock.calls.length, { timeout: 10_000 }).toBeGreaterThanOrEqual(2);
+    stall = false;
+    await expect.poll(() => onSubscribed.mock.calls, { timeout: 5000 }).toEqual([[false], [true]]);
+    await db.pool.query("SELECT pg_notify('run_queued', 'queued'), pg_notify('run_cancel', 'cancelled')");
+    await expect
+      .poll(() => onNotify.mock.calls)
+      .toEqual([
+        ["run_queued", "queued"],
+        ["run_cancel", "cancelled"],
+      ]);
+  } finally {
+    try {
+      await listener.stop();
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      await new Promise<void>((resolve) => proxy.close(() => resolve()));
+    }
+  }
 });
 
 describe("transition (compare-and-set)", () => {
