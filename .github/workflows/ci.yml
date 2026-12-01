@@ -87,5 +87,16 @@ jobs:
       - name: Kill and recover components during active runs
         run: node scripts/chaos-stack.ts
         timeout-minutes: 14
-      - if: failure()
-        run: docker compose -f infra/docker-compose.yml logs --tail 200
+      - name: Dump Compose logs by service
+        if: failure()
+        shell: bash
+        run: |
+          for service in orchestrator gateway persistor proxy postgres redis s3 github-mock web; do
+            echo "::group::$service logs"
+            docker compose -f infra/docker-compose.yml logs --no-color --tail 1500 "$service"
+            echo "::endgroup::"
+          done
+          echo "::group::api logs"
+          docker compose -f infra/docker-compose.yml logs --no-color --since 25m api \
+            | sed -E '/"msg":"(incoming request|request completed)"/d' | tail -n 200
+          echo "::endgroup::"

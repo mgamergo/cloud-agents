@@ -29,14 +29,61 @@ const blobs = new S3BlobStore({
 });
 const expectedPulls: { id: string; prUrl: string | null }[] = [];
 
-async function poll<T>(description: string, check: () => Promise<T | undefined>, timeout = 120_000) {
+async function dumpRun(id: string) {
+  if (!/^[0-9a-f-]{36}$/.test(id)) return;
+  try {
+    const state = await compose(
+      "exec",
+      "-T",
+      "postgres",
+      "psql",
+      "-X",
+      "-v",
+      "ON_ERROR_STOP=1",
+      "-U",
+      "agents",
+      "-d",
+      "agents",
+      "-P",
+      "pager=off",
+      "-c",
+      `SELECT id, status, attempt, worker_id, lease_expires_at, last_event_seq, error_code
+         FROM runs WHERE id = '${id}';
+       SELECT seq, type, created_at, left(payload::text, 2000) AS payload
+         FROM run_events WHERE run_id = '${id}' ORDER BY seq DESC LIMIT 8;`,
+    );
+    console.error(`Run ${id}\n${state}`);
+  } catch (err) {
+    console.error(`Could not read Postgres state for run ${id}`, err);
+  }
+  try {
+    const sandboxes = await docker("ps", "-aq", "--filter", `label=ca.run_id=${id}`);
+    for (const sandbox of sandboxes.split(/\s+/).filter(Boolean)) {
+      const { stdout, stderr } = await exec("docker", ["logs", "--tail", "50", sandbox], { timeout: 5000 });
+      console.error(`Sandbox ${sandbox}\n${stdout}${stderr}`);
+    }
+  } catch (err) {
+    console.error(`Could not read sandbox logs for run ${id}`, err);
+  }
+}
+
+async function poll<T>(
+  description: string,
+  check: () => Promise<T | undefined>,
+  { timeout = 120_000, runId }: { timeout?: number; runId?: string } = {},
+) {
   const end = Date.now() + timeout;
-  do {
-    const value = await check();
-    if (value !== undefined) return value;
-    await wait(250);
-  } while (Date.now() < end);
-  throw new Error(`Timed out waiting for ${description}`);
+  try {
+    do {
+      const value = await check();
+      if (value !== undefined) return value;
+      await wait(250);
+    } while (Date.now() < end);
+    throw new Error(`Timed out waiting for ${description}`);
+  } catch (err) {
+    if (runId) await dumpRun(runId);
+    throw err;
+  }
 }
 
 async function request(path: string, init?: RequestInit) {
@@ -144,19 +191,27 @@ async function readStream(
 }
 
 async function toolStarted(user: Client, id: string) {
-  const events = await poll(`the first tool call on ${id}`, async () => {
-    const events = await user.events(id);
-    return events.some(({ type }) => type === "tool.call") ? events : undefined;
-  });
+  const events = await poll(
+    `the first tool call on ${id}`,
+    async () => {
+      const events = await user.events(id);
+      return events.some(({ type }) => type === "tool.call") ? events : undefined;
+    },
+    { runId: id },
+  );
   assert.equal((await user.run(id)).status, "RUNNING");
   return events;
 }
 
 async function terminal(user: Client, id: string) {
-  return poll(`terminal status for ${id}`, async () => {
-    const run = await user.run(id);
-    return isTerminal(run.status) ? run : undefined;
-  });
+  return poll(
+    `terminal status for ${id}`,
+    async () => {
+      const run = await user.run(id);
+      return isTerminal(run.status) ? run : undefined;
+    },
+    { runId: id },
+  );
 }
 
 async function verifySuccess(user: Client, run: RunView) {
@@ -185,14 +240,18 @@ async function killService(service: string, whileDown: () => Promise<void>) {
   }
 }
 
-async function apiReady() {
-  await poll("API health", async () => {
-    const healthy = await fetch("http://127.0.0.1:3001/healthz", {
-      signal: AbortSignal.timeout(2000),
-    }).catch(() => undefined);
-    await healthy?.body?.cancel();
-    return healthy?.ok || undefined;
-  });
+async function apiReady(runId?: string) {
+  await poll(
+    "API health",
+    async () => {
+      const healthy = await fetch("http://127.0.0.1:3001/healthz", {
+        signal: AbortSignal.timeout(2000),
+      }).catch(() => undefined);
+      await healthy?.body?.cancel();
+      return healthy?.ok || undefined;
+    },
+    { runId },
+  );
 }
 
 async function processCrash(service: string) {
@@ -209,6 +268,7 @@ async function processCrash(service: string) {
     await poll(
       "live SSE before API crash",
       async () => events.some(({ type }) => type === "tool.call") || undefined,
+      { runId },
     );
   } else {
     await toolStarted(user, runId);
@@ -235,6 +295,7 @@ async function processCrash(service: string) {
       await poll(
         "FINALIZING while GitHub is down",
         async () => (await user.run(runId)).status === "FINALIZING" || undefined,
+        { runId },
       );
       await wait(1500);
     } else {
@@ -248,9 +309,10 @@ async function processCrash(service: string) {
       "recovered Postgres",
       async () =>
         await compose("exec", "-T", "postgres", "pg_isready", "-U", "agents").catch(() => undefined),
+      { runId },
     );
   }
-  if (service === "api" || service === "postgres") await apiReady();
+  if (service === "api" || service === "postgres") await apiReady(runId);
   if (service === "api") {
     const replay = await user.create(undefined, key);
     assert.deepEqual(replay, { runId, taskId, replay: true });
@@ -263,7 +325,7 @@ async function processCrash(service: string) {
         const adopted = await worker();
         return adopted && adopted !== primary ? adopted : undefined;
       },
-      38_000,
+      { timeout: 38_000, runId },
     );
   }
   const resumed = stream ? readStream(user, runId, events) : undefined;
@@ -271,7 +333,9 @@ async function processCrash(service: string) {
   const run = await terminal(user, runId);
   const transcript = await verifySuccess(user, run);
   if (resumed) {
-    assert.equal(await resumed, "end");
+    const result = await resumed;
+    if (result !== "end") await dumpRun(runId);
+    assert.equal(result, "end");
     assert.deepEqual(
       events.filter(({ ephemeral }) => !ephemeral),
       transcript,
@@ -291,8 +355,10 @@ async function sandboxCrash() {
   assert.equal(failed.status, "FAILED");
   assert.equal(failed.errorCode, "sandbox_lost");
   assert.deepEqual((await user.events(runId)).slice(0, before.length), before);
-  const next = await poll("the scheduled retry", async () =>
-    (await user.task(taskId)).runs.find(({ attempt }) => attempt === 2),
+  const next = await poll(
+    "the scheduled retry",
+    async () => (await user.task(taskId)).runs.find(({ attempt }) => attempt === 2),
+    { runId },
   );
   await verifySuccess(user, await terminal(user, next.id));
   assert.equal((await user.task(taskId)).runs.length, 2);
@@ -323,6 +389,7 @@ async function pausePersistor() {
       await poll(
         "persistor to catch up",
         async () => (await user.events(runId)).some(({ seq }) => seq > persisted) || undefined,
+        { runId },
       );
     } finally {
       // Recover the stack even when an assertion fails while the process is frozen.
@@ -335,6 +402,7 @@ async function pausePersistor() {
     await poll(
       "persistor to store all observed events",
       async () => (await user.events(runId)).length >= durable.length || undefined,
+      { runId },
     );
     assert.deepEqual((await user.events(runId)).slice(0, durable.length), durable);
     expectedPulls.push({ id: runId, prUrl: null });
@@ -407,14 +475,32 @@ for (const { id, prUrl } of JSON.parse(process.argv[1])) {
 }
 
 async function noSandboxes() {
-  await poll(
-    "zero managed containers",
-    async () => {
-      const containers = await docker("ps", "-aq", "--filter", "label=ca.managed=true");
-      return containers === "" ? true : undefined;
-    },
-    150_000,
-  );
+  const runIds = new Set<string>();
+  try {
+    await poll(
+      "zero managed containers",
+      async () => {
+        const runs = await docker(
+          "ps",
+          "-a",
+          "--filter",
+          "label=ca.managed=true",
+          "--format",
+          '{{.ID}} {{.Label "ca.run_id"}}',
+        );
+        runIds.clear();
+        for (const line of runs.split("\n")) {
+          const [, id] = line.split(" ");
+          if (id) runIds.add(id);
+        }
+        return runs === "" ? true : undefined;
+      },
+      { timeout: 150_000 },
+    );
+  } catch (err) {
+    await Promise.all([...runIds].map(dumpRun));
+    throw err;
+  }
 }
 
 async function gracefulExit() {
