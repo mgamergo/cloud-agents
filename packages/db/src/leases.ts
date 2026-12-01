@@ -16,6 +16,7 @@ export async function renewLeases(
     `UPDATE runs SET lease_expires_at = clock_timestamp() + make_interval(secs => $3)
       WHERE id = ANY($2::uuid[]) AND worker_id = $1
         AND status IN ('PROVISIONING','RUNNING','FINALIZING','CANCELLING')
+        AND (status <> 'FINALIZING' OR lease_expires_at > clock_timestamp())
      RETURNING id, status, sandbox_id AS "sandboxId"`,
     [workerId, runIds, leaseSeconds],
   );
@@ -81,4 +82,24 @@ export async function stillLeased(q: Queryable, runId: string, workerId: string)
     [runId, workerId],
   );
   return rows[0]?.ok ?? false;
+}
+
+/** Adopts an expired FINALIZING run with the same row lock and lease used by the queue. */
+export async function adoptFinalizing(
+  q: Queryable,
+  workerId: string,
+  leaseSeconds: number,
+  trackedRunIds: string[],
+): Promise<LeaseState | null> {
+  const { rows } = await q.query<LeaseState>(
+    `WITH candidate AS (
+       SELECT id FROM runs WHERE status = 'FINALIZING' AND lease_expires_at <= now() AND id <> ALL($3::uuid[])
+        ORDER BY lease_expires_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
+     )
+     UPDATE runs SET worker_id = $1, lease_expires_at = clock_timestamp() + make_interval(secs => $2)
+      FROM candidate WHERE runs.id = candidate.id
+     RETURNING runs.id, runs.status, runs.sandbox_id AS "sandboxId"`,
+    [workerId, leaseSeconds, trackedRunIds],
+  );
+  return rows[0] ?? null;
 }

@@ -1,0 +1,131 @@
+import { costUsd, objectKeys } from "@ca/contracts";
+import { failRun, loadRunWithSpec, type Pool, stillLeased, transition } from "@ca/db";
+import type { BlobStore, Logger } from "@ca/server-kit";
+import { FinalizeError } from "./finalize-errors.ts";
+import { resultBranch, withResultCommit } from "./finalize-git.ts";
+import type { Github } from "./github.ts";
+import { checkPatch, checkPullRequestText } from "./policy.ts";
+import { parseTranscript, reconcileTranscript } from "./transcript.ts";
+
+type Deps = { pool: Pool; blobs: BlobStore; github: Github; log: Logger; webUrl: string };
+type Outcome = "finished" | "retry" | "lost";
+
+class LostLease extends Error {}
+
+export class Finalizer {
+  private readonly deps: Deps;
+
+  constructor(deps: Deps) {
+    this.deps = deps;
+  }
+
+  async attempt(runId: string, workerId: string, canAct: () => boolean): Promise<Outcome> {
+    const { pool, blobs, github, log, webUrl } = this.deps;
+    const loaded = await loadRunWithSpec(pool, runId);
+    if (loaded?.run.status !== "FINALIZING" || loaded.run.workerId !== workerId) return "lost";
+    const { run, spec, installationId } = loaded;
+    const canWrite = async () => {
+      if (!canAct() || !(await stillLeased(pool, runId, workerId)) || !canAct()) throw new LostLease();
+    };
+    const success = async (result: { resultBranch: string; prUrl: string } | null): Promise<Outcome> => {
+      await canWrite();
+      const updated = await transition(pool, {
+        runId,
+        workerId,
+        requireLiveLease: true,
+        from: ["FINALIZING"],
+        to: "SUCCEEDED",
+        ...(result ? { set: result } : {}),
+      });
+      return updated ? "finished" : "lost";
+    };
+
+    try {
+      await canWrite();
+      if (
+        run.transcriptObjectKey !== objectKeys.transcript(runId) ||
+        (run.diffObjectKey !== null && run.diffObjectKey !== objectKeys.diff(runId))
+      ) {
+        throw new FinalizeError("finalize_failed", "Invalid result artifact keys");
+      }
+      const [transcript, patch] = await Promise.all([
+        blobs.get(run.transcriptObjectKey),
+        run.diffObjectKey ? blobs.get(run.diffObjectKey) : "",
+      ]).catch(() => {
+        throw new FinalizeError("artifact_upload_failed", "Result storage is unavailable", true);
+      });
+      if (transcript === null || patch === null) {
+        throw new FinalizeError("finalize_failed", "Missing result artifact");
+      }
+      const events = parseTranscript(runId, transcript);
+      await canWrite();
+      await reconcileTranscript(pool, runId, workerId, events);
+      if (patch.length === 0) return await success(null);
+
+      checkPatch(patch);
+      if (!run.baseSha) throw new FinalizeError("finalize_failed", "The result has no base commit");
+      await canWrite();
+      const token = await github.token(installationId, spec.repo);
+      const head = resultBranch(runId);
+      const base = spec.baseBranch;
+      const prUrl = await withResultCommit(
+        {
+          base,
+          baseSha: run.baseSha,
+          patch,
+          runId,
+          createdAt: run.createdAt,
+          remote: github.remote(spec.repo),
+          token,
+        },
+        async ({ paths, push }) => {
+          const summary = run.summary?.trim() || "Apply agent changes";
+          const title = `[agent] ${summary.split(/\r?\n/, 1)[0]}`.slice(0, 200);
+          const files = paths
+            .map((path) => JSON.stringify(path))
+            .join("\n")
+            .slice(0, 15_000);
+          const body = [
+            "## Task",
+            spec.prompt,
+            "## Summary",
+            summary.slice(0, 15_000),
+            "## Changed files",
+            files,
+            `[Run transcript](${webUrl}/runs/${runId}) · Cost: $${costUsd(run).toFixed(4)}`,
+          ].join("\n\n");
+          checkPullRequestText(`${title}\n${body}`);
+          // Always reconcile the branch first: an existing PR only counts if its head is still our commit.
+          await push(canWrite);
+          const existing = await github.find(spec.repo, token, { head, base });
+          if (existing) return existing;
+          await canWrite();
+          return github.create(spec.repo, token, { head, base, title, body });
+        },
+      );
+      return await success(prUrl ? { prUrl, resultBranch: head } : null);
+    } catch (err) {
+      if (err instanceof LostLease) return "lost";
+      if (!(err instanceof FinalizeError)) throw err;
+      if (err.retry) {
+        log.warn({ runId, code: err.code }, "finalization will retry");
+        return "retry";
+      }
+      try {
+        await canWrite();
+      } catch (leaseError) {
+        if (leaseError instanceof LostLease) return "lost";
+        throw leaseError;
+      }
+      const { run: failed } = await failRun(pool, {
+        runId,
+        workerId,
+        requireLiveLease: true,
+        from: ["FINALIZING"],
+        code: err.code,
+        message: err.message,
+      });
+      return failed ? "finished" : "lost";
+    }
+  }
+}

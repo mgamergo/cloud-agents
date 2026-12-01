@@ -35,7 +35,7 @@ export async function handleArtifact(
 
   const run = await getRun(deps.pool, runId);
   if (!run) return respond(404, { error: "not_found" });
-  if (run.status !== "RUNNING" && run.status !== "FINALIZING") {
+  if (run.status !== "RUNNING") {
     return respond(409, { error: "conflict", message: `run is ${run.status}` });
   }
 
@@ -54,6 +54,12 @@ export async function handleArtifact(
 
   const key = kind === "diff" ? objectKeys.diff(runId) : objectKeys.transcript(runId);
   const contentType = kind === "diff" ? "text/x-diff" : "application/x-ndjson";
-  await deps.blobs.put(key, Buffer.concat(chunks, bytes), contentType);
+  const body = Buffer.concat(chunks, bytes);
+  const latest = await getRun(deps.pool, runId);
+  if (latest?.status !== "RUNNING") return respond(409, { error: "conflict", message: "run moved on" });
+  const created = await deps.blobs.putIfAbsent(key, body, contentType);
+  if (!created && (await deps.blobs.get(key)) !== body.toString()) {
+    return respond(409, { error: "conflict", message: "artifact already uploaded with different content" });
+  }
   return respond(200, { key });
 }

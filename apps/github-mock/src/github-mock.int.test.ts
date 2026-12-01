@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import { seedFixtures } from "./seed.ts";
-import { createGithubMock } from "./server.ts";
+import { createGithubMock, MOCK_APP_CREDENTIAL } from "./server.ts";
 
 const exec = promisify(execFile);
 const fixtures = resolve(import.meta.dirname, "../../../fixtures");
@@ -36,7 +37,22 @@ describe.skipIf(process.platform === "win32")("GitHub mock", () => {
         "-m",
         "Test push",
       );
-      await git("push", "origin", "HEAD:refs/heads/test-branch");
+      await expect(git("push", "origin", "HEAD:refs/heads/test-branch")).rejects.toThrow(/403/);
+      const response = await fetch(`http://127.0.0.1:${port}/app/installations/1/access_tokens`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${MOCK_APP_CREDENTIAL}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          repositories: ["sample-repo"],
+          permissions: { contents: "write", pull_requests: "write" },
+        }),
+      });
+      expect(response.status).toBe(201);
+      const { token } = z.object({ token: z.string() }).parse(await response.json());
+      const auth = `http.extraHeader=Authorization: Basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`;
+      await expect(
+        git("-c", auth, "push", url.replace("/acme/", "/other/"), "HEAD:refs/heads/test-branch"),
+      ).rejects.toThrow(/403/);
+      await git("-c", auth, "push", "origin", "HEAD:refs/heads/test-branch");
       const branch = "refs/heads/test-branch";
       const pushed = await git("ls-remote", "--exit-code", "origin", branch);
       expect(pushed.stdout).toContain(branch);

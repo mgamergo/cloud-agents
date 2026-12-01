@@ -80,7 +80,17 @@ export const ERROR_CODES = [
   "agent_error",
   "diff_too_large",
   "policy_rejected",
+  "policy_workflow_change",
+  "policy_codeowners_change",
+  "policy_gitmodules_change",
+  "policy_branch_protection_change",
+  "policy_binary_limit",
+  "policy_secret_detected",
   "finalize_failed",
+  "github_access_denied",
+  "github_rejected",
+  // Retried in FINALIZING by the owner, with the same run and branch.
+  "github_unavailable",
   "deadline_exceeded",
 ] as const;
 

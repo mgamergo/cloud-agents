@@ -233,6 +233,16 @@ it("accepts artifact uploads only with the run's own token", async () => {
   expect(await response.json()).toEqual({ key: objectKeys.diff(runId) });
   expect(blobs.objects.get(objectKeys.diff(runId))).toBe("diff --git a b");
 
+  const repeat = await fetch(url, { ...put, headers: { authorization: `Bearer ${token}` } });
+  expect(repeat.status).toBe(200);
+  const overwrite = await fetch(url, {
+    ...put,
+    body: "different patch",
+    headers: { authorization: `Bearer ${token}` },
+  });
+  expect(overwrite.status).toBe(409);
+  expect(blobs.objects.get(objectKeys.diff(runId))).toBe("diff --git a b");
+
   const other = await provisioningRun();
   const forbidden = await fetch(url, { ...put, headers: { authorization: `Bearer ${other.token}` } });
   expect(forbidden.status).toBe(403);

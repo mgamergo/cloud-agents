@@ -10,6 +10,7 @@ export type FailArgs = {
   to?: "FAILED" | "TIMED_OUT";
   from?: RunStatus[];
   workerId?: string;
+  requireLiveLease?: boolean;
 };
 
 export type FailResult = { run: RunRow | null; retryRunId: string | null };
@@ -22,6 +23,7 @@ export async function failRun(pool: Pool, args: FailArgs): Promise<FailResult> {
       to: args.to ?? "FAILED",
       ...(args.from ? { from: args.from } : {}),
       ...(args.workerId !== undefined ? { workerId: args.workerId } : {}),
+      ...(args.requireLiveLease ? { requireLiveLease: true } : {}),
       set: { errorCode: args.code, errorMessage: args.message.slice(0, 2000) },
     });
     if (!run) return { run: null, retryRunId: null };

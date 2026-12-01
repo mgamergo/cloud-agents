@@ -75,6 +75,7 @@ export type TransitionArgs = {
   from?: readonly RunStatus[];
   /** Fencing token. When set, the update only succeeds if this worker still owns the run. */
   workerId?: string;
+  requireLiveLease?: boolean;
   set?: TransitionSet;
 };
 
@@ -84,6 +85,8 @@ export type TransitionArgs = {
  * writer moved the run first. Null is a normal outcome that callers must handle, not an error.
  */
 export async function transition(q: Queryable, args: TransitionArgs): Promise<RunRow | null> {
+  if (args.requireLiveLease && args.workerId === undefined)
+    throw new Error("live lease requires a worker ID");
   const legal = sourcesOf(args.to);
   const from = args.from ?? legal;
   const illegal = from.filter((s) => !legal.includes(s));
@@ -108,6 +111,7 @@ export async function transition(q: Queryable, args: TransitionArgs): Promise<Ru
     params.push(args.workerId);
     fence = ` AND r.worker_id = $${params.length}`;
   }
+  if (args.requireLiveLease) fence += " AND r.lease_expires_at > clock_timestamp()";
   const { rows } = await q.query<RunRow>(
     `UPDATE runs r SET ${[...sets].map(([col, v]) => `${col} = ${v}`).join(", ")}
       WHERE r.id = $1 AND r.status = ANY($3::run_status[])${fence}

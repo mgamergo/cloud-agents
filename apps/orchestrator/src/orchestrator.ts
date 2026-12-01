@@ -1,6 +1,7 @@
 import { isTerminal } from "@ca/contracts";
 import type { FailArgs, OverdueReason, Pool, RunRow } from "@ca/db";
 import {
+  adoptFinalizing,
   claimNext,
   failRun,
   failStalled,
@@ -18,6 +19,7 @@ import type { Logger } from "@ca/server-kit";
 import { signRunToken } from "@ca/server-kit";
 import type { OrchestratorConfig } from "./config.ts";
 import { SelfFence } from "./fence.ts";
+import type { Finalizer } from "./finalizer.ts";
 import { NotificationListener } from "./notifications.ts";
 
 /** Dependencies for one orchestrator replica. */
@@ -27,10 +29,15 @@ export type OrchestratorDeps = {
   provider: SandboxProvider;
   log: Logger;
   config: OrchestratorConfig;
+  finalizer?: Finalizer;
   now?: () => number;
 };
 
-type Owned = { sandboxId: string | null; destroyed: boolean };
+type Owned = {
+  sandboxId: string | null;
+  destroyed: boolean;
+  retry?: { delayMs: number; at: number };
+};
 
 /**
  * Claims runs, provisions sandboxes, renews leases, and reacts to run state changes.
@@ -110,6 +117,14 @@ export class Orchestrator {
     try {
       for (let i = 0; i < 20 && this.owned.size < config.maxConcurrent; i++) {
         if (this.stopping || !this.fence.canAct()) break;
+        const adopted = this.deps.finalizer
+          ? await adoptFinalizing(pool, config.workerId, config.leaseSeconds, this.ownedRunIds)
+          : null;
+        if (adopted) {
+          this.owned.set(adopted.id, { sandboxId: adopted.sandboxId, destroyed: false });
+          void this.reconcile(adopted.id);
+          continue;
+        }
         const result = await claimNext(pool, {
           workerId: config.workerId,
           leaseSeconds: config.leaseSeconds,
@@ -219,14 +234,16 @@ export class Orchestrator {
   }
 
   private async reconcileRun(runId: string): Promise<void> {
-    const { pool, config } = this.deps;
+    const { pool, config, log } = this.deps;
     const { workerId } = config;
     const run = await getRun(pool, runId);
     if (!run || run.workerId !== workerId) {
       this.owned.delete(runId);
       return;
     }
-    const sandboxId = run.sandboxId ?? this.owned.get(runId)?.sandboxId ?? null;
+    const owned = this.owned.get(runId);
+    const sandboxId = run.sandboxId ?? owned?.sandboxId ?? null;
+    if (owned && sandboxId) owned.sandboxId = sandboxId;
 
     if (run.status === "CANCELLING") {
       if (!this.fence.canAct()) return;
@@ -234,10 +251,39 @@ export class Orchestrator {
       await transition(pool, { runId, to: "CANCELLED", from: ["CANCELLING"], workerId });
       this.owned.delete(runId);
     } else if (run.status === "FINALIZING") {
-      if (sandboxId && this.fence.canAct()) await this.destroyOnce(runId, sandboxId);
+      if (!this.fence.canAct()) return;
+      if (!(await stillLeased(pool, runId, workerId))) {
+        this.owned.delete(runId);
+        return;
+      }
+      if (!this.fence.canAct()) return;
+      if (sandboxId) {
+        await this.destroyOnce(runId, sandboxId).catch(() => {
+          log.warn({ runId }, "sandbox cleanup will retry");
+        });
+      }
+      await this.finalize(runId);
     } else if (isTerminal(run.status)) {
       if (sandboxId && this.fence.canAct()) await this.destroyOnce(runId, sandboxId);
       this.owned.delete(runId);
+    }
+  }
+
+  private async finalize(runId: string): Promise<void> {
+    const { finalizer, config, log } = this.deps;
+    const owned = this.owned.get(runId);
+    if (!finalizer || !owned || (owned.retry && owned.retry.at > this.fence.stamp())) return;
+    const outcome = await finalizer
+      .attempt(runId, config.workerId, () => this.fence.canAct())
+      .catch(() => {
+        log.warn({ runId }, "finalization interrupted");
+        return "retry";
+      });
+    if (outcome === "finished") {
+      if (!owned.sandboxId || owned.destroyed) this.owned.delete(runId);
+    } else if (outcome === "retry") {
+      const delayMs = Math.min(60_000, (owned.retry?.delayMs ?? 500) * 2);
+      owned.retry = { delayMs, at: this.fence.stamp() + delayMs };
     }
   }
 
@@ -268,7 +314,9 @@ export class Orchestrator {
     const renewedIds = new Set(renewed.map(({ id }) => id));
     const pending = [];
     for (const { id, status } of renewed) {
-      if (status === "CANCELLING" || status === "FINALIZING") pending.push(this.reconcile(id));
+      if (status === "FINALIZING") {
+        if (!this.reconciling.has(id)) void this.reconcile(id);
+      } else if (status === "CANCELLING") pending.push(this.reconcile(id));
     }
     for (const id of ids) {
       if (!renewedIds.has(id)) pending.push(this.reconcile(id));
