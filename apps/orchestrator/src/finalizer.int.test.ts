@@ -170,11 +170,11 @@ describe.skipIf(process.platform === "win32")("run finalization", () => {
     await verifyUnpublished(branch);
   });
 
-  it("a finalizer that loses its lease during the pull lookup publishes nothing", async () => {
+  it("a finalizer that loses its lease before the push publishes nothing", async () => {
     const { runId, branch, workerId } = await ready();
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const response = await fetchReal(input, init);
-      if (String(input).includes("/pulls?") && init?.method === "GET") {
+      if (String(input).includes("/access_tokens") && init?.method === "POST") {
         await db.pool.query("UPDATE runs SET worker_id = 'new-owner' WHERE id = $1", [runId]);
       }
       return response;
@@ -187,6 +187,22 @@ describe.skipIf(process.platform === "win32")("run finalization", () => {
       prUrl: null,
     });
     await verifyUnpublished(branch);
+  });
+
+  it("a finalizer that loses its lease during the pull lookup opens no PR", async () => {
+    const { runId, branch, workerId } = await ready();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const response = await fetchReal(input, init);
+      if (String(input).includes("/pulls?") && init?.method === "GET") {
+        await db.pool.query("UPDATE runs SET worker_id = 'new-owner' WHERE id = $1", [runId]);
+      }
+      return response;
+    });
+    expect(await finalizer.attempt(runId, workerId, () => true)).toBe("lost");
+    vi.restoreAllMocks();
+    expect(await getRun(db.pool, runId)).toMatchObject({ status: "FINALIZING", prUrl: null });
+    // The branch is already pushed by then; the new owner reuses it, as in the adoption test.
+    expect(await remote.pulls(branch)).toEqual([]);
   });
 
   it("a finalizer whose lease expires during PR creation cannot record the result", async () => {
