@@ -63,6 +63,13 @@ export function devLogin(name: string) {
   });
 }
 
+export function oidcLogin(token: string) {
+  return apiFetch("/v1/auth/oidc", Me, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+}
+
 export const logout = () => apiFetch("/v1/auth/logout", z.undefined(), { method: "POST" });
 export const getMe = (signal?: AbortSignal) => apiFetch("/v1/me", Me, { signal });
 export const meQuery = { queryKey: ["me"], queryFn: ({ signal }: { signal: AbortSignal }) => getMe(signal) };

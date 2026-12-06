@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@ca/contracts": "workspace:*",
+    "@clerk/react": "6.19.7",
     "@tanstack/react-query": "5.108.4",
     "@tanstack/react-virtual": "3.14.28",
     "lucide-react": "1.83.0",

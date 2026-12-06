@@ -5,6 +5,7 @@ import { defineConfig } from "vite";
 // The UI and the API are served from one origin (the dev server proxies /v1), so the session cookie is sent
 // with EventSource requests, which cannot carry an Authorization header.
 export default defineConfig({
+  envDir: "../../infra",
   plugins: [react(), tailwindcss()],
   server: {
     port: 5173,

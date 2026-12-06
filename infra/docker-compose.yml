@@ -188,6 +188,8 @@ services:
   web:
     image: caddy:2.10-alpine
     ports: ["127.0.0.1:8000:8000"]
+    environment:
+      CLERK_FRONTEND_API_URL: ${CLERK_FRONTEND_API_URL:-}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ../apps/web/dist:/srv:ro

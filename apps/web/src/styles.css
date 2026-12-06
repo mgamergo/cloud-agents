@@ -228,3 +228,13 @@
   .task-copy { grid-column: 1 / -1; grid-row: 2; }
   .task-metrics { display: flex; flex-wrap: wrap; justify-content: flex-end; }
 }
+
+.login-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.login-divider::before, .login-divider::after { content: ""; flex: 1; border-top: 1px solid var(--rule); }
+.clerk-login { display: grid; gap: 16px; }

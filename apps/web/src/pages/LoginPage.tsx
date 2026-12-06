@@ -1,29 +1,42 @@
+import type { Me } from "@ca/contracts";
 import { DevLoginBody } from "@ca/contracts";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { useNavigate } from "react-router";
 import { devLogin, meQuery, requestMessage } from "../api";
+import { clerkConfig } from "../clerk";
 import { Button } from "../ui/Button";
 import { Field } from "../ui/Field";
+
+const ClerkLogin = lazy(() => import("./ClerkLogin").then((module) => ({ default: module.ClerkLogin })));
 
 export function LoginPage() {
   const [name, setName] = useState("");
   const [validationError, setValidationError] = useState<string>();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+
+  function completeLogin(user: Me) {
+    queryClient.clear();
+    queryClient.setQueryData(meQuery.queryKey, user);
+    void navigate("/", { replace: true });
+  }
+
   const login = useMutation({
     mutationFn: devLogin,
-    onSuccess: (me) => {
-      queryClient.clear();
-      queryClient.setQueryData(meQuery.queryKey, me);
-      void navigate("/", { replace: true });
-    },
+    onSuccess: completeLogin,
   });
 
   return (
     <main className="login-page">
       <section className="panel login-panel" aria-labelledby="login-title">
         <h1 id="login-title">Cloud Agents</h1>
+        {clerkConfig && (
+          <Suspense fallback={<p role="status">Loading sign-in…</p>}>
+            <ClerkLogin jwtTemplate={clerkConfig.jwtTemplate} onLoggedIn={completeLogin} />
+          </Suspense>
+        )}
+        {clerkConfig && <div className="login-divider">Development sign-in</div>}
         <form
           className="grid gap-6"
           onSubmit={(event) => {
