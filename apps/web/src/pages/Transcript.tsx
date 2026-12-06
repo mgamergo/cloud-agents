@@ -111,10 +111,12 @@ function ToolRow({
 
 function TranscriptItem({
   item,
+  previous,
   expanded,
   onToggle,
 }: {
   item: Item;
+  previous: Item | undefined;
   expanded: boolean;
   onToggle: () => void;
 }) {
@@ -136,11 +138,13 @@ function TranscriptItem({
           <p>{item.message}</p>
         </div>
       );
-    case "done":
+    case "done": {
+      // Agents usually end with their summary as a message, so don't print it a second time.
+      const repeated = previous?.kind === "message" && previous.text.trim() === item.summary.trim();
       return (
         <section className="transcript-summary">
           <h3>Finished</h3>
-          <Prose text={item.summary} />
+          {!repeated && <Prose text={item.summary} />}
           {item.changedFiles.length > 0 && (
             <ul aria-label="Changed files">
               {Array.from(new Set(item.changedFiles), (file) => (
@@ -152,6 +156,7 @@ function TranscriptItem({
           )}
         </section>
       );
+    }
   }
 }
 
@@ -225,6 +230,7 @@ export function Transcript({
                 {item && (
                   <TranscriptItem
                     item={item}
+                    previous={items[row.index - 1]}
                     expanded={toolId !== undefined && expandedTools.has(toolId)}
                     onToggle={() => {
                       if (toolId !== undefined) toggle(toolId);
