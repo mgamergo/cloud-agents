@@ -15,7 +15,7 @@ const pool = createPool(databaseUrl, {
   application: "orchestrator",
   onError: (err) => log.error({ err }, "postgres idle client error"),
 });
-const finalizer = finalizerFromEnv(pool, log);
+const finalizer = finalizerFromEnv(pool, log, config.sandboxEnv.agentModel);
 const orchestrator = new Orchestrator({ pool, databaseUrl, provider, log, config, finalizer });
 
 // Registered before start(): a SIGTERM during startup must still release the leases claimed so far.

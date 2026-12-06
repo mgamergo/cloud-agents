@@ -59,8 +59,9 @@ beforeEach(async () => {
   events = [];
 });
 
-const deps = (callModel: ModelCall, signal = new AbortController().signal) => ({
+const deps = (callModel: ModelCall, signal = new AbortController().signal, model?: string) => ({
   callModel,
+  model,
   tools: {
     root,
     bash: new BashSession(root, {}),
@@ -114,6 +115,75 @@ describe("agent loop", () => {
       "usage",
       "message",
     ]);
+  });
+
+  it("sends the Claude-only server fallback only for Claude model IDs", async () => {
+    for (const [model, fallback] of [
+      ["claude-opus-5-5", true],
+      ["anthropic/claude-opus-4.5", true],
+      ["qwen/qwen4-35b-a3b", false],
+    ] as const) {
+      const m = scripted([reply("end_turn", [{ type: "text", text: "ok" }])]);
+      await runAgent(SPEC, deps(m.call, undefined, model));
+      const request = m.requests[0];
+      expect(request?.model).toBe(model);
+      if (fallback) {
+        expect(request).toMatchObject({
+          betas: ["server-side-fallback-2026-07-01"],
+          fallbacks: "default",
+        });
+      } else {
+        expect(request).not.toHaveProperty("betas");
+        expect(request).not.toHaveProperty("fallbacks");
+      }
+    }
+  });
+
+  it("describes the tools as custom schemas for models without Anthropic tool types", async () => {
+    for (const [model, typed] of [
+      ["claude-opus-5-5", true],
+      ["qwen/qwen4-35b-a3b", false],
+    ] as const) {
+      const m = scripted([reply("end_turn", [{ type: "text", text: "ok" }])]);
+      await runAgent(SPEC, deps(m.call, undefined, model));
+      const tools = m.requests[0]?.tools ?? [];
+      expect(tools.map((t) => ("name" in t ? t.name : undefined))).toEqual([
+        "bash",
+        "str_replace_based_edit_tool",
+      ]);
+      for (const tool of tools) {
+        expect("type" in tool).toBe(typed);
+        expect("input_schema" in tool).toBe(!typed);
+      }
+    }
+  });
+
+  it("emits zero usage when a response omits usage or reports null counts", async () => {
+    const end = { type: "text", text: "ok" };
+    const responses = [
+      { ...reply("end_turn", [end]), usage: undefined },
+      {
+        ...reply("end_turn", [end]),
+        usage: {
+          input_tokens: null,
+          output_tokens: null,
+          cache_read_input_tokens: null,
+          cache_creation_input_tokens: null,
+        },
+      },
+    ] as unknown as BetaMessage[];
+
+    for (const response of responses) {
+      events = [];
+      const m = scripted([response]);
+      await runAgent(SPEC, deps(m.call));
+      expect(events.find((event) => event.type === "usage")?.payload).toEqual({
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+      });
+    }
   });
 
   it("sends a byte-identical prefix every turn, so prompt caching can hit", async () => {

@@ -22,6 +22,7 @@ it("renders run status in a polite live region", () => {
     cacheReadTokens: 0,
     cacheWriteTokens: 0,
     costUsd: 0,
+    model: null,
     lastEventSeq: 0,
     createdAt: "2026-11-28T08:00:00.000Z",
     startedAt: "2026-11-28T08:00:00.000Z",

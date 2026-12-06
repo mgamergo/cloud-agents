@@ -32,11 +32,16 @@ function firstPage(status: RunStatus): TaskList {
           cacheReadTokens: 0,
           cacheWriteTokens: 0,
           costUsd: 0,
+          model: null,
           lastEventSeq: 0,
           createdAt: timestamp,
           startedAt: timestamp,
           finishedAt: null,
         },
+        get runs() {
+          return [this.latestRun];
+        },
+        models: [null],
       },
     ],
     nextCursor: cursor,

@@ -1,6 +1,6 @@
 import type { RunStatus } from "@ca/contracts";
 
-const statusLabels: Record<RunStatus, string> = {
+export const statusLabels: Record<RunStatus, string> = {
   QUEUED: "Queued",
   PROVISIONING: "Provisioning",
   RUNNING: "Running",

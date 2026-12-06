@@ -7,10 +7,10 @@ import type {
   BetaToolUseBlock,
 } from "@anthropic-ai/sdk/resources/beta/messages";
 import type { ErrorCode, RunEventDraft, RunSpec } from "@ca/contracts";
-import { runTool, TOOL_DEFINITIONS, type ToolContext } from "./tools/index.ts";
+import { DEFAULT_AGENT_MODEL, isClaudeModel } from "@ca/contracts";
+import { CUSTOM_TOOL_DEFINITIONS, runTool, TOOL_DEFINITIONS, type ToolContext } from "./tools/index.ts";
 import { previewInput } from "./tools/truncate.ts";
 
-export const MODEL = "claude-opus-5-5";
 const MAX_TOKENS = 64_000;
 
 export class AgentError extends Error {
@@ -39,6 +39,8 @@ export function anthropicModelCall(client: Anthropic): ModelCall {
 
 export type AgentDeps = {
   callModel: ModelCall;
+  /** Messages API model id. Defaults to the platform's Claude model for direct unit-test use. */
+  model?: string;
   tools: ToolContext;
   emit: (e: RunEventDraft) => void;
   /** Resolves when the event pipeline has room. A slow pipeline slows the agent instead of eating memory. */
@@ -71,9 +73,18 @@ export type AgentResult = { summary: string; turns: number };
 
 export async function runAgent(spec: RunSpec, deps: AgentDeps): Promise<AgentResult> {
   const { emit, signal } = deps;
+  const model = deps.model ?? DEFAULT_AGENT_MODEL;
   const tools = { ...deps.tools, signal };
   const system = systemPrompt(spec);
   const messages: BetaMessageParam[] = [{ role: "user", content: spec.prompt }];
+  // Server-side fallback is an Anthropic/Claude feature. OpenRouter accepts the rest of the
+  // Anthropic-shaped request for other models but rejects this parameter's Claude-specific form.
+  const claude = isClaudeModel(model);
+  const fallback = claude
+    ? { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" as const }
+    : {};
+  // Anthropic's tool types are known only to Claude; other models get the same tools as custom schemas.
+  const toolDefinitions = claude ? [...TOOL_DEFINITIONS] : [...CUSTOM_TOOL_DEFINITIONS];
 
   for (let turn = 1; turn <= spec.maxTurns; turn++) {
     if (signal.aborted) throw new CancelledError("cancelled");
@@ -82,19 +93,17 @@ export async function runAgent(spec: RunSpec, deps: AgentDeps): Promise<AgentRes
 
     const messageId = `t${turn}`;
     const msg = await callModel(deps, messageId, {
-      model: MODEL,
+      model,
       max_tokens: MAX_TOKENS,
       system,
-      tools: [...TOOL_DEFINITIONS],
+      tools: toolDefinitions,
       messages,
       thinking: { type: "adaptive" },
       // Coding work repays a higher effort; Opus 5.5 defaults to medium.
       output_config: { effort: "high" },
       // Automatic prompt caching: the API caches the longest stable prefix of tools + system + messages.
       cache_control: { type: "ephemeral" },
-      // If a safety classifier declines, the API retries on a fallback model inside the same call.
-      betas: ["server-side-fallback-2026-07-01"],
-      fallbacks: "default",
+      ...fallback,
     });
 
     const u = msg.usage;
@@ -102,10 +111,10 @@ export async function runAgent(spec: RunSpec, deps: AgentDeps): Promise<AgentRes
       type: "usage",
       ephemeral: false,
       payload: {
-        inputTokens: u.input_tokens,
-        outputTokens: u.output_tokens,
-        cacheReadTokens: u.cache_read_input_tokens ?? 0,
-        cacheWriteTokens: u.cache_creation_input_tokens ?? 0,
+        inputTokens: u?.input_tokens ?? 0,
+        outputTokens: u?.output_tokens ?? 0,
+        cacheReadTokens: u?.cache_read_input_tokens ?? 0,
+        cacheWriteTokens: u?.cache_creation_input_tokens ?? 0,
       },
     });
     const text = msg.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");
@@ -147,7 +156,13 @@ export async function runAgent(spec: RunSpec, deps: AgentDeps): Promise<AgentRes
       emit({
         type: "tool.result",
         ephemeral: false,
-        payload: { toolUseId: call.id, output: r.preview, isError: r.isError, truncated: r.truncated },
+        payload: {
+          toolUseId: call.id,
+          output: r.preview,
+          isError: r.isError,
+          truncated: r.truncated,
+          ...(r.exitCode !== undefined ? { exitCode: r.exitCode } : {}),
+        },
       });
       results.push({ type: "tool_result", tool_use_id: call.id, content: r.forModel, is_error: r.isError });
     }

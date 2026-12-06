@@ -6,6 +6,7 @@ export type RunRow = {
   taskId: string;
   attempt: number;
   status: RunStatus;
+  model: string | null;
   availableAt: Date;
   workerId: string | null;
   leaseExpiresAt: Date | null;
@@ -38,7 +39,7 @@ export type RunRow = {
 
 /** Selects every runs column under its camelCase name, so rows map onto RunRow directly. */
 export const RUN_COLUMNS = `
-  r.id, r.task_id AS "taskId", r.attempt, r.status, r.available_at AS "availableAt",
+  r.id, r.task_id AS "taskId", r.attempt, r.status, r.model, r.available_at AS "availableAt",
   r.worker_id AS "workerId", r.lease_expires_at AS "leaseExpiresAt", r.sandbox_id AS "sandboxId",
   r.base_sha AS "baseSha", r.deadline_at AS "deadlineAt", r.max_turns AS "maxTurns",
   r.token_budget AS "tokenBudget", r.trace_parent AS "traceParent", r.last_event_seq AS "lastEventSeq",

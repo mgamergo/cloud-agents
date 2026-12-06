@@ -5,6 +5,20 @@ and a task, and the agent works from a fresh clone. The React control plane stre
 messages, tool calls, and run status live. When the run produces a change that passes policy checks,
 the orchestrator publishes it as a draft pull request.
 
+## Screenshots
+
+Start a task from the home page, and choose one model or several to run side by side:
+
+![Home page with the task composer and recent tasks](docs/screenshots/home.png)
+
+Each model works in its own sandbox. The task page shows every agent's progress live and compares the results:
+
+![Task page comparing three models on the same task](docs/screenshots/task.png)
+
+The models available on this deployment, with their prices:
+
+![Models page listing the available models and prices](docs/screenshots/models.png)
+
 ## Architecture
 
 ```text
@@ -82,11 +96,50 @@ testing live publication, since a successful task pushes a branch and opens a dr
 - Set `MODEL_MODE=live` and set `ANTHROPIC_API_KEY` to a live Anthropic key.
 - Replace the development `RUN_TOKEN_SECRET` with a shared secret of at least 32 characters.
   Compose passes it to the proxy, gateway, and orchestrator.
-- The proxy defaults to `https://api.anthropic.com`. If you run the proxy directly with
-  `ANTHROPIC_BASE_URL`, the URL must use HTTPS in live mode. The supplied Compose file uses
-  the proxy default.
+- The proxy defaults to `ANTHROPIC_BASE_URL=https://api.anthropic.com`; in live mode the URL must use HTTPS.
+- The adapter defaults to `AGENT_MODEL=claude-opus-5-5`. Set it to another current Claude model that
+  supports adaptive thinking and effort controls to change the model without changing the endpoint; older
+  Claude models can reject those request settings.
 
 Run `bun run stack:up` to apply the Compose settings.
+
+### OpenRouter
+
+OpenRouter's Anthropic-compatible endpoint can run non-Claude models through the same proxy and adapter.
+Use the API root, not the Messages path: the proxy appends `/v1/messages` itself.
+
+```sh
+MODEL_MODE=live
+ANTHROPIC_BASE_URL=https://openrouter.ai/api
+ANTHROPIC_API_KEY=<OpenRouter key>
+AGENT_MODEL=qwen/qwen4-35b-a3b
+RUN_TOKEN_SECRET=<a new secret of at least 32 characters>
+```
+
+The adapter omits Anthropic's Claude-only server-side fallback for a non-Claude model ID. Usage responses
+that omit counts or report them as null are metered as zero. Token counts come from the model response,
+and costs use that model's catalog price table in `packages/contracts/src/model.ts`.
+
+Run `bun run stack:up` after changing these values. `AGENT_MODEL` is passed to each sandbox at creation
+time, so already-running sandboxes keep the model they started with.
+
+
+### Parallel model fan-out
+
+The control plane can start one task on up to four models. `AGENT_MODELS` is a comma-separated allowlist
+of catalog ids from `packages/contracts/src/model.ts`; when unset, the API offers only `AGENT_MODEL`.
+Unknown ids in an explicit `AGENT_MODELS` fail API startup rather than being advertised with unknown pricing.
+When `AGENT_MODELS` is unset, a configured single `AGENT_MODEL` outside the catalog remains accepted for
+backwards-compatible deployments and inherits conservative reference pricing. `GET /v1/models` returns the
+authenticated catalog for the picker, and `GET /v1/config` exposes whether development login is enabled before
+a session exists. OpenRouter cache prices are provider-routing reference rates, so non-Claude costs including
+cache usage are estimates.
+
+Fan-out runs share one task and are independent queue rows, branches and draft PRs. A run stores its model
+in `runs.model`; legacy rows can be null, which means the deployment default. `POST /v1/tasks` accepts
+`models` and returns `runIds` as well as the legacy first `runId`. `POST /v1/tasks/:id/runs` adds a different
+model to a task, while `POST /v1/runs/:id/retry` retries one run in its own model lineage. Task lanes use
+`GET /v1/tasks/:id/stream`, one SSE connection multiplexing all of that task's run events and statuses.
 
 ### GitHub App
 
@@ -114,10 +167,50 @@ For real users, configure an OIDC provider on the API:
 
 - `OIDC_ISSUER`, `OIDC_AUDIENCE` and `OIDC_JWKS_URL` (set all three to enable OIDC), plus `OIDC_ALGORITHM`
   (default `RS256`) and optionally `OIDC_AUTHORIZED_PARTY` (Clerk's `azp`).
-- With Clerk, create a JWT template with a dedicated audience and use your instance's issuer and JWKS URL.
 - Your front end signs the user in with the provider and posts the token to `POST /v1/auth/oidc`. The API
   verifies it against the JWKS (issuer, audience, expiry, subject and the pinned algorithm) and sets the
-  normal session cookie. The bundled login page is the dev flow only.
+  normal session cookie.
+
+#### Clerk front end
+
+The bundled React app can perform the Clerk sign-in and token exchange. In the Clerk Dashboard, create a
+JWT template with a dedicated audience, for example a template named `cloud-agents` whose claims include:
+
+```json
+{
+  "aud": "cloud-agents",
+  "name": "{{user.first_name}}"
+}
+```
+
+Use the template name and audience exactly in `infra/.env`. The issuer is the Clerk Frontend API origin;
+Clerk publishes its JWKS at that origin plus `/.well-known/jwks.json`.
+
+```sh
+VITE_CLERK_PUBLISHABLE_KEY=pk_test_or_live_...
+VITE_CLERK_JWT_TEMPLATE=cloud-agents
+CLERK_FRONTEND_API_URL=https://your-instance.clerk.accounts.dev
+OIDC_ISSUER=https://your-instance.clerk.accounts.dev
+OIDC_AUDIENCE=cloud-agents
+OIDC_JWKS_URL=https://your-instance.clerk.accounts.dev/.well-known/jwks.json
+SESSION_SECRET=<a new secret of at least 32 characters>
+# Optional, but recommended: the exact browser origin of this control plane.
+OIDC_AUTHORIZED_PARTY=http://127.0.0.1:8000
+```
+
+Clerk sign-in is enabled only when both `VITE_CLERK_PUBLISHABLE_KEY` and `VITE_CLERK_JWT_TEMPLATE` are
+present. They are build-time values: `bun run stack:up` reads them from `infra/.env` while building the
+React app, so changing them requires rerunning `stack:up`. The publishable key is designed for browser
+exposure; never put a Clerk secret key in a `VITE_` variable. `CLERK_FRONTEND_API_URL` is not baked into
+the React bundle; Compose passes it to Caddy, which uses that exact origin in the Content-Security-Policy
+for Clerk's frontend API. The policy also allows only the Cloudflare/Clerk protection, image, worker and
+inline-style sources required by Clerk, plus the Google Fonts hosts already used by the app.
+
+After component sign-in, the app fetches a token for `VITE_CLERK_JWT_TEMPLATE` and posts it to
+`POST /v1/auth/oidc`. Signing out of the control plane also signs out of Clerk when Clerk is enabled.
+The login page reads `GET /v1/config` and shows development sign-in only when the API enables it; set
+`ENABLE_DEV_LOGIN=false` for an OIDC-only deployment. For HTTPS deployments also use `NODE_ENV=production` and
+`COOKIE_SECURE=true`.
 
 Repository access is deny-by-default for OIDC users: each owner needs an explicit grant for a repository
 and installation. Grants live in the `repo_grants` table and are managed by an operator; the owner ID is

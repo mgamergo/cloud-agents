@@ -85,6 +85,8 @@ services:
       OIDC_AUTHORIZED_PARTY: ${OIDC_AUTHORIZED_PARTY:-}
       API_WRITES_PER_MINUTE: ${API_WRITES_PER_MINUTE:-60}
       API_SSE_PER_OWNER: ${API_SSE_PER_OWNER:-8}
+      AGENT_MODEL: ${AGENT_MODEL:-claude-opus-5-5}
+      AGENT_MODELS: ${AGENT_MODELS:-}
     depends_on: &app-deps
       migrate: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
@@ -128,6 +130,7 @@ services:
       RUN_TOKEN_SECRET: *run-token-secret
       MODEL_MODE: ${MODEL_MODE:-mock}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      ANTHROPIC_BASE_URL: ${ANTHROPIC_BASE_URL:-https://api.anthropic.com}
       GIT_UPSTREAM: ${GIT_UPSTREAM:-http://github-mock:8090}
       GIT_UPSTREAM_TOKEN: ${GIT_UPSTREAM_TOKEN:-}
       PROXY_MODEL_STAGING_MB: ${PROXY_MODEL_STAGING_MB:-256}
@@ -171,6 +174,7 @@ services:
       SANDBOX_GATEWAY_URL: ws://gateway:8080
       SANDBOX_LLM_BASE_URL: http://proxy:8080/llm
       SANDBOX_GIT_BASE_URL: http://proxy:8080/git
+      AGENT_MODEL: ${AGENT_MODEL:-claude-opus-5-5}
       REAP_MS: ${REAP_MS:-30000}
       ORPHAN_GRACE_MS: ${ORPHAN_GRACE_MS:-120000}
       FINALIZING_MINUTES: ${FINALIZING_MINUTES:-5}
@@ -186,6 +190,8 @@ services:
   web:
     image: caddy:2.10-alpine
     ports: ["127.0.0.1:8000:8000"]
+    environment:
+      CLERK_FRONTEND_API_URL: ${CLERK_FRONTEND_API_URL:-}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ../apps/web/dist:/srv:ro

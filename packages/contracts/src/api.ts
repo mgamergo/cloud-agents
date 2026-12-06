@@ -28,6 +28,13 @@ export const CreateTaskBody = z.object({
   repo: RepoFullName,
   baseBranch: BranchName.default("main"),
   prompt: z.string().trim().min(1).max(20_000),
+  /** Catalog model ids to race. Omitted means one run on the deployment default. */
+  models: z
+    .array(z.string().trim().min(1))
+    .min(1)
+    .max(4)
+    .refine((models) => new Set(models).size === models.length, "models must be distinct")
+    .optional(),
 });
 export type CreateTaskBody = z.infer<typeof CreateTaskBody>;
 
@@ -46,6 +53,8 @@ export const RunView = z.object({
   cacheReadTokens: z.number(),
   cacheWriteTokens: z.number(),
   costUsd: z.number(),
+  /** Catalog id for this run, or null for a legacy run on the deployment default. */
+  model: z.string().nullable(),
   lastEventSeq: z.number(),
   createdAt: z.string(),
   startedAt: z.string().nullable(),
@@ -60,6 +69,10 @@ export const TaskView = z.object({
   prompt: z.string(),
   createdAt: z.string(),
   latestRun: RunView,
+  /** Every run of this task, oldest attempt first. Included in list views so parallel lanes can render. */
+  runs: z.array(RunView),
+  /** Distinct models used by the task, in first-use order. Null is the deployment default. */
+  models: z.array(z.string().nullable()),
 });
 export type TaskView = z.infer<typeof TaskView>;
 
@@ -69,7 +82,13 @@ export type TaskDetailView = z.infer<typeof TaskDetailView>;
 export const TaskList = z.object({ items: z.array(TaskView), nextCursor: z.string().nullable() });
 export type TaskList = z.infer<typeof TaskList>;
 
-export const CreateTaskResult = z.object({ taskId: z.uuid(), runId: z.uuid(), replay: z.boolean() });
+export const CreateTaskResult = z.object({
+  taskId: z.uuid(),
+  /** First run id, kept for clients written before fan-out. */
+  runId: z.uuid(),
+  runIds: z.array(z.uuid()).min(1).max(4),
+  replay: z.boolean(),
+});
 export type CreateTaskResult = z.infer<typeof CreateTaskResult>;
 
 /** Body of an SSE `status` event, on both the per-run and the dashboard streams. */
@@ -81,6 +100,24 @@ export type ApiError = z.infer<typeof ApiError>;
 
 export const Me = z.object({ id: z.string(), name: z.string() });
 export type Me = z.infer<typeof Me>;
+
+export const PublicConfig = z.object({ devLoginEnabled: z.boolean() });
+export type PublicConfig = z.infer<typeof PublicConfig>;
+
+export const CatalogModel = z.object({
+  id: z.string(),
+  label: z.string(),
+  blurb: z.string(),
+  hue: z.string().regex(/^#[0-9A-Fa-f]{6}$/),
+  inputPerMTok: z.number(),
+  outputPerMTok: z.number(),
+  cacheReadPerMTok: z.number(),
+  cacheWritePerMTok: z.number(),
+  isDefault: z.boolean(),
+});
+export type CatalogModel = z.infer<typeof CatalogModel>;
+export const ModelList = z.object({ items: z.array(CatalogModel), configuredDefault: z.string() });
+export type ModelList = z.infer<typeof ModelList>;
 
 export const RepoList = z.object({
   items: z.array(z.object({ fullName: z.string(), defaultBranch: z.string() })),
@@ -102,14 +139,15 @@ export type RunEventPage = z.infer<typeof RunEventPage>;
 export const CancelResult = z.object({ status: RunStatus });
 export type CancelResult = z.infer<typeof CancelResult>;
 
-export const RetryResult = z.object({ runId: z.uuid() });
+export const RetryResult = z.object({ runId: z.uuid(), runIds: z.array(z.uuid()).min(1) });
 export type RetryResult = z.infer<typeof RetryResult>;
 
 /**
  * Server-sent events. Per run (`GET /v1/runs/:id/stream`): `run-event` (id: seq, data: RunEvent), `status`
  * (data: StatusChange), `end` (data: {}; the run is terminal and the stream is drained). Dashboard
  * (`GET /v1/stream/runs`): `status` (data: StatusChange), a snapshot of active runs first, then changes,
- * and `dashboard-resync` (data: {}; refetch tasks after the status listener reconnects).
+ * and `dashboard-resync` (data: {}; refetch tasks after the status listener reconnects). Task
+ * (`GET /v1/tasks/:id/stream`): multiplexed `run-event` plus `status` events for every run in one task.
  */
 export const SSE_EVENTS = {
   runEvent: "run-event",

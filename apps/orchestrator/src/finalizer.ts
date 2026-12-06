@@ -1,4 +1,4 @@
-import { costUsd, objectKeys } from "@ca/contracts";
+import { costUsd, DEFAULT_AGENT_MODEL, modelCatalogEntry, objectKeys } from "@ca/contracts";
 import {
   failRun,
   hasDevRepoAccess,
@@ -13,6 +13,7 @@ import { FinalizeError } from "./finalize-errors.ts";
 import { resultBranch, withResultCommit } from "./finalize-git.ts";
 import type { Github } from "./github.ts";
 import { checkPatch, checkPullRequestText } from "./policy.ts";
+import { derivePullRequestTitle } from "./pr-title.ts";
 import { parseTranscript, reconcileTranscript } from "./transcript.ts";
 
 type Deps = {
@@ -22,6 +23,7 @@ type Deps = {
   log: Logger;
   webUrl: string;
   enableDevLogin?: boolean;
+  defaultModel?: string;
 };
 type Outcome = "finished" | "retry" | "lost";
 
@@ -110,20 +112,25 @@ export class Finalizer {
           token,
         },
         async ({ paths, push }) => {
-          const summary = run.summary?.trim() || "Apply agent changes";
-          const title = `[agent] ${summary.split(/\r?\n/, 1)[0]}`.slice(0, 200);
+          const summary = run.summary?.trim() || "The agent didn't write a summary.";
           const files = paths
             .map((path) => JSON.stringify(path))
             .join("\n")
             .slice(0, 15_000);
+          const modelId = run.model ?? this.deps.defaultModel ?? DEFAULT_AGENT_MODEL;
+          const modelLabel = modelCatalogEntry(modelId)?.label ?? modelId;
+          // Runs of one task share a prompt, so the model name is what tells their PRs apart.
+          const title = `${derivePullRequestTitle(spec.prompt)} (${modelLabel})`;
           const body = [
             "## Task",
             spec.prompt,
             "## Summary",
             summary.slice(0, 15_000),
+            "## Model",
+            `${modelLabel} (\`${modelId}\`)`,
             "## Changed files",
             files,
-            `[Run transcript](${webUrl}/runs/${runId}) · Cost: $${costUsd(run).toFixed(4)}`,
+            `[Run transcript](${webUrl}/runs/${runId}). Model cost: $${costUsd(run, run.model, this.deps.defaultModel).toFixed(4)}.`,
           ].join("\n\n");
           checkPullRequestText(`${title}\n${body}`);
           // Always reconcile the branch first: an existing PR only counts if its head is still our commit.

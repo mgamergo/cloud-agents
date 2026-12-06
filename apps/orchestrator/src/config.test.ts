@@ -11,7 +11,15 @@ describe("configFromEnv", () => {
       orphanGraceMs: 120_000,
       finalizingMinutes: 5,
       maxFinalizers: 2,
+      sandboxEnv: { agentModel: "claude-opus-5-5" },
     });
+  });
+
+  it("accepts an agent model override and rejects a blank model", () => {
+    expect(configFromEnv({ ...base, AGENT_MODEL: "qwen/qwen4-35b-a3b" }).sandboxEnv.agentModel).toBe(
+      "qwen/qwen4-35b-a3b",
+    );
+    expect(() => configFromEnv({ ...base, AGENT_MODEL: " " })).toThrow(/AGENT_MODEL/);
   });
 
   it("rejects a self-fence window that outlives the lease, or a heartbeat that cannot keep up", () => {

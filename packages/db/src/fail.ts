@@ -44,12 +44,12 @@ export async function failRun(pool: Pool, args: FailArgs): Promise<FailResult> {
     let retryRunId: string | null = null;
     if (retryable && !exhausted) {
       const { rows } = await tx.query<{ id: string }>(
-        `INSERT INTO runs (id, task_id, attempt, available_at, max_turns, token_budget)
+        `INSERT INTO runs (id, task_id, attempt, available_at, max_turns, token_budget, model)
          SELECT $2, task_id, attempt + 1,
                 clock_timestamp() + make_interval(secs => $3),
-                max_turns, token_budget
+                max_turns, token_budget, model
            FROM runs WHERE id = $1
-         ON CONFLICT (task_id, attempt) DO NOTHING
+         ON CONFLICT DO NOTHING
          RETURNING id`,
         [args.runId, uuidv7(), retryDelaySeconds(run.attempt)],
       );

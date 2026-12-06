@@ -34,14 +34,37 @@ describe("SseUsageMeter", () => {
     });
   });
 
-  it("defaults initial missing counts to zero and ignores null delta counts", () => {
+  it("treats null counts as zero and retains counts missing from cumulative deltas", () => {
     const meter = new SseUsageMeter();
     meter.push(
-      'data: {"type":"message_start","message":{"usage":{"input_tokens":null,"output_tokens":1}}}\n\n',
+      'data: {"type":"message_start","message":{"usage":{"input_tokens":null,"output_tokens":1,' +
+        '"cache_read_input_tokens":40,"cache_creation_input_tokens":null}}}\n\n',
     );
-    expect(meter.usage).toEqual({ inputTokens: 0, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 });
-    meter.push('data: {"type":"message_delta","usage":{"output_tokens":null}}\n\n');
-    expect(meter.usage.outputTokens).toBe(1);
+    expect(meter.usage).toEqual({
+      inputTokens: 0,
+      outputTokens: 1,
+      cacheReadTokens: 40,
+      cacheWriteTokens: 0,
+    });
+
+    meter.push('data: {"type":"message_delta","usage":{"output_tokens":5}}\n\n');
+    expect(meter.usage).toEqual({
+      inputTokens: 0,
+      outputTokens: 5,
+      cacheReadTokens: 40,
+      cacheWriteTokens: 0,
+    });
+
+    meter.push(
+      'data: {"type":"message_delta","usage":{"output_tokens":null,"cache_read_input_tokens":null,' +
+        '"cache_creation_input_tokens":null}}\n\n',
+    );
+    expect(meter.usage).toEqual({
+      inputTokens: 0,
+      outputTokens: 5,
+      cacheReadTokens: 40,
+      cacheWriteTokens: 0,
+    });
   });
 
   it("discards an overlong partial line and resumes metering at the next line", () => {
@@ -81,6 +104,15 @@ describe("usageFromMessage", () => {
         },
       }),
     ).toEqual({ inputTokens: 9, outputTokens: 7, cacheReadTokens: 0, cacheWriteTokens: 3 });
+    expect(
+      usageFromMessage({
+        usage: {
+          input_tokens: "9",
+          output_tokens: null,
+          cache_creation_input_tokens: null,
+        },
+      }),
+    ).toEqual({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
     expect(usageFromMessage({ type: "error" })).toEqual({
       inputTokens: 0,
       outputTokens: 0,

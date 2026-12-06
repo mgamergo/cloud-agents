@@ -1,8 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { createBrowserRouter, Navigate, Outlet } from "react-router";
 import { isApiStatus, meQuery, requestMessage } from "./api";
+import { AppShell } from "./components/AppShell";
 import { DashboardPage } from "./pages/DashboardPage";
 import { LoginPage } from "./pages/LoginPage";
+import { ModelsPage } from "./pages/ModelsPage";
 import { TaskPage } from "./pages/TaskPage";
 import { Button } from "./ui/Button";
 
@@ -32,11 +34,21 @@ export const router = createBrowserRouter([
   {
     element: <AuthGuard />,
     children: [
-      { path: "/", element: <DashboardPage /> },
-      { path: "/tasks/:taskId", element: <TaskPage /> },
       {
-        path: "/runs/:runId",
-        lazy: { Component: async () => (await import("./pages/RunPage")).RunPage },
+        element: (
+          <AppShell>
+            <Outlet />
+          </AppShell>
+        ),
+        children: [
+          { path: "/", element: <DashboardPage /> },
+          { path: "/models", element: <ModelsPage /> },
+          { path: "/tasks/:taskId", element: <TaskPage /> },
+          {
+            path: "/runs/:runId",
+            lazy: { Component: async () => (await import("./pages/RunPage")).RunPage },
+          },
+        ],
       },
     ],
   },

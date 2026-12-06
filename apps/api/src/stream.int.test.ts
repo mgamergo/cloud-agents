@@ -1,5 +1,13 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { ApiError, CreateTaskResult, type RunEvent, SSE_EVENTS, StatusChange, TaskList } from "@ca/contracts";
+import {
+  ApiError,
+  CreateTaskResult,
+  MODEL_CATALOG,
+  type RunEvent,
+  SSE_EVENTS,
+  StatusChange,
+  TaskList,
+} from "@ca/contracts";
 import { PostgresListener, transition } from "@ca/db";
 import { startTestDb, type TestDb } from "@ca/db/testing";
 import {
@@ -50,7 +58,15 @@ beforeAll(async () => {
     blobs: new MemoryBlobStore(),
     log,
     // The fan-out test opens 12 streams for one owner; the per-owner cap is covered in oidc.int.test.ts.
-    config: { sessionSecret, cookieSecure: false, enableDevLogin: true, devRepos: [repo], ssePerOwner: 16 },
+    config: {
+      sessionSecret,
+      cookieSecure: false,
+      enableDevLogin: true,
+      agentModel: "claude-opus-5-5",
+      agentModels: MODEL_CATALOG.filter(({ id }) => id === "claude-opus-5-5" || id === "qwen/qwen4-35b-a3b"),
+      devRepos: [repo],
+      ssePerOwner: 16,
+    },
   });
   baseUrl = await app.listen({ port: 0, host: "127.0.0.1" });
 });
@@ -232,6 +248,28 @@ const runEventIds = (events: SseEvent[]) => events.filter(isRunEvent).map(({ id 
 async function expectThrough(stream: Awaited<ReturnType<typeof openStream>>, seq: number): Promise<void> {
   await stream.next((event) => isRunEvent(event) && event.id === seq);
 }
+
+it("multiplexes events for a run added after the task stream opened", async () => {
+  const cookie = await login("Task multiplex");
+  const created = await createRun(cookie);
+  const stream = await openStream(`/v1/tasks/${created.taskId}/stream`, { cookie });
+  await stream.next((event) => isStatus(event) && (event.data as StatusChange).runId === created.runId);
+
+  const added = await app.inject({
+    method: "POST",
+    url: `/v1/tasks/${created.taskId}/runs`,
+    headers: { cookie },
+    payload: { model: "qwen/qwen4-35b-a3b" },
+  });
+  expect(added.statusCode).toBe(201);
+  const addedRun = (added.json() as { runId: string }).runId;
+  await stream.next((event) => isStatus(event) && (event.data as StatusChange).runId === addedRun);
+  await appendEvent(cache.redis, log(addedRun, 1));
+  await stream.next(
+    (event) =>
+      isRunEvent(event) && (event.data as RunEvent).runId === addedRun && (event.data as RunEvent).seq === 1,
+  );
+});
 
 it("stitches history and the live tail without gaps or duplicates", async () => {
   const cookie = await login("Replay");

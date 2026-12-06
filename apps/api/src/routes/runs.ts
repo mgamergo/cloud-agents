@@ -1,10 +1,10 @@
-import type { CancelResult } from "@ca/contracts";
+import { type CancelResult, DEFAULT_AGENT_MODEL } from "@ca/contracts";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import type { ApiDeps } from "../app.ts";
 import { authenticatedUser } from "../auth.ts";
 import { sendError } from "../errors.ts";
-import { cancelRun, eventsPage, getOwnedRun } from "../queries.ts";
+import { cancelRun, eventsPage, getOwnedRun, retryRun } from "../queries.ts";
 import { toRunView } from "../views.ts";
 
 const RunParams = z.object({ id: z.uuid() });
@@ -14,13 +14,13 @@ const EventQuery = z.object({
 });
 
 /** Registers the run, cancellation, event history, and diff routes in an authenticated scope. */
-export function registerRunRoutes(app: FastifyInstance, { pool, blobs }: ApiDeps): void {
+export function registerRunRoutes(app: FastifyInstance, { pool, blobs, config }: ApiDeps): void {
   app.get("/v1/runs/:id", async (request, reply) => {
     const { id: ownerId } = authenticatedUser(request);
     const { id } = RunParams.parse(request.params);
     const run = await getOwnedRun(pool, ownerId, id);
     if (!run) return sendError(reply, "not_found", "run not found");
-    return toRunView(run);
+    return toRunView(run, config.agentModel ?? DEFAULT_AGENT_MODEL);
   });
 
   app.post("/v1/runs/:id/cancel", async (request, reply) => {
@@ -30,6 +30,17 @@ export function registerRunRoutes(app: FastifyInstance, { pool, blobs }: ApiDeps
     if (result.kind === "not_found") return sendError(reply, "not_found", "run not found");
     if (result.kind === "conflict") return sendError(reply, "conflict", result.message);
     return reply.code(202).send({ status: result.status } satisfies CancelResult);
+  });
+
+  app.post("/v1/runs/:id/retry", async (request, reply) => {
+    const { id: ownerId } = authenticatedUser(request);
+    const { id } = RunParams.parse(request.params);
+    const result = await retryRun(pool, ownerId, id, config.enableDevLogin);
+    if (result.kind === "repo_not_allowed")
+      return sendError(reply, "repo_not_allowed", "this repository is not available");
+    if (result.kind === "not_found") return sendError(reply, "not_found", "run not found");
+    if (result.kind === "conflict") return sendError(reply, "conflict", result.message);
+    return reply.code(201).send({ runId: result.runId, runIds: result.runIds });
   });
 
   app.get("/v1/runs/:id/events", async (request, reply) => {

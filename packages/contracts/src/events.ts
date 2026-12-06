@@ -21,6 +21,8 @@ export const ToolResultPayload = z.object({
   output: z.string(),
   isError: z.boolean(),
   truncated: z.boolean(),
+  /** Bash exit status when the tool provides one; absent for non-shell tools and older events. */
+  exitCode: z.number().int().nullable().optional(),
 });
 export const LogPayload = z.object({ level: z.enum(["info", "warn", "error"]), message: z.string() });
 export const UsagePayload = z.object({

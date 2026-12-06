@@ -1,16 +1,11 @@
-/**
- * USD per million tokens. Prices change: production reads them from config, this is the default table
- * for the one model the agent uses. Source: Anthropic's published pricing for Claude Opus 5.5.
- * Cache writes (5-minute TTL) are billed at 1.25x the input price.
- */
-export const DEFAULT_PRICES = {
-  inputPerMTok: 4,
-  outputPerMTok: 20,
-  cacheReadPerMTok: 0.2,
-  cacheWritePerMTok: 5,
-} as const;
+import { DEFAULT_AGENT_MODEL, modelCatalogEntry } from "./model.ts";
 
-export type Prices = { [K in keyof typeof DEFAULT_PRICES]: number };
+export type Prices = {
+  inputPerMTok: number;
+  outputPerMTok: number;
+  cacheReadPerMTok: number;
+  cacheWritePerMTok: number;
+};
 
 export type TokenUsage = {
   inputTokens: number;
@@ -19,7 +14,22 @@ export type TokenUsage = {
   cacheWriteTokens: number;
 };
 
-export function costUsd(u: TokenUsage, p: Prices = DEFAULT_PRICES): number {
+/** Prices for a catalog model. Unknown rows conservatively fall back to the configured/default Claude table. */
+export function pricesForModel(
+  model: string | null | undefined,
+  fallbackModel = DEFAULT_AGENT_MODEL,
+): Prices {
+  const found =
+    modelCatalogEntry(model ?? fallbackModel) ??
+    modelCatalogEntry(fallbackModel) ??
+    modelCatalogEntry(DEFAULT_AGENT_MODEL);
+  if (!found) throw new Error("default model is missing from the model catalog");
+  const { inputPerMTok, outputPerMTok, cacheReadPerMTok, cacheWritePerMTok } = found;
+  return { inputPerMTok, outputPerMTok, cacheReadPerMTok, cacheWritePerMTok };
+}
+
+export function costUsd(u: TokenUsage, model?: string | null, fallbackModel = DEFAULT_AGENT_MODEL): number {
+  const p = pricesForModel(model, fallbackModel);
   const usd =
     (u.inputTokens * p.inputPerMTok +
       u.outputTokens * p.outputPerMTok +

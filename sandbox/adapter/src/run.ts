@@ -1,4 +1,4 @@
-import { type ErrorCode, isRetryable } from "@ca/contracts";
+import { DEFAULT_AGENT_MODEL, type ErrorCode, isRetryable } from "@ca/contracts";
 import { AgentError, CancelledError, type ModelCall, runAgent } from "./agent.ts";
 import { Emitter } from "./emitter.ts";
 import type { Link } from "./link.ts";
@@ -11,6 +11,8 @@ export type RunOptions = {
   runId: string;
   link: Link;
   callModel: ModelCall;
+  /** Defaults to the platform default; production passes the orchestrator's configured value. */
+  agentModel?: string;
   workspace: string;
   /** Where to clone from: the proxy's /git endpoint, or a local path in --local mode. */
   gitUrl: (repo: string) => string;
@@ -99,6 +101,7 @@ export async function executeRun(opts: RunOptions): Promise<RunOutcome> {
   try {
     ({ summary } = await runAgent(spec, {
       callModel: opts.callModel,
+      model: spec.model ?? opts.agentModel ?? DEFAULT_AGENT_MODEL,
       tools: {
         root: opts.workspace,
         bash,

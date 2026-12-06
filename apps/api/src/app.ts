@@ -1,3 +1,4 @@
+import type { ModelCatalogEntry } from "@ca/contracts";
 import type { Pool } from "@ca/db";
 import type { BlobStore, Logger, Redis } from "@ca/server-kit";
 import cookie from "@fastify/cookie";
@@ -27,6 +28,8 @@ export type ApiConfig = {
   writesPerMinute?: number;
   ssePerOwner?: number;
   enableDevLogin: boolean;
+  agentModel?: string;
+  agentModels?: readonly ModelCatalogEntry[];
   devRepos: { fullName: string; installationId: number; defaultBranch: string }[];
 };
 

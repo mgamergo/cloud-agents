@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
+import { AgentModel } from "@ca/contracts";
 import { DEFAULT_DEPLOYMENT_ID } from "@ca/sandbox-provider";
 import { envs, loadEnv } from "@ca/server-kit";
 import { z } from "zod";
@@ -17,8 +18,8 @@ export type OrchestratorConfig = {
     pidsLimit: number;
     runtime: string;
   };
-  /** URLs as seen from inside a sandbox. */
-  sandboxEnv: { gatewayUrl: string; llmBaseUrl: string; gitBaseUrl: string };
+  /** Values passed to the adapter inside a sandbox. */
+  sandboxEnv: { gatewayUrl: string; llmBaseUrl: string; gitBaseUrl: string; agentModel: string };
   maxConcurrent: number;
   perOwnerLimit: number;
   leaseSeconds: number;
@@ -61,6 +62,7 @@ export function configFromEnv(env?: NodeJS.ProcessEnv): OrchestratorConfig {
       SANDBOX_GATEWAY_URL: envs.url().default("ws://gateway:8080"),
       SANDBOX_LLM_BASE_URL: envs.url().default("http://proxy:8080/llm"),
       SANDBOX_GIT_BASE_URL: envs.url().default("http://proxy:8080/git"),
+      AGENT_MODEL: AgentModel,
       MAX_CONCURRENT: positiveInt(4),
       PER_OWNER_LIMIT: positiveInt(3),
       LEASE_SECONDS: positiveInt(30),
@@ -103,6 +105,7 @@ export function configFromEnv(env?: NodeJS.ProcessEnv): OrchestratorConfig {
       gatewayUrl: values.SANDBOX_GATEWAY_URL,
       llmBaseUrl: values.SANDBOX_LLM_BASE_URL,
       gitBaseUrl: values.SANDBOX_GIT_BASE_URL,
+      agentModel: values.AGENT_MODEL,
     },
     maxConcurrent: values.MAX_CONCURRENT,
     perOwnerLimit: values.PER_OWNER_LIMIT,

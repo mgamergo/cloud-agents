@@ -12,7 +12,7 @@ const httpUrl = z
   })
   .transform((value) => value.replace(/\/+$/, ""));
 
-export function finalizerFromEnv(pool: Pool, log: Logger): Finalizer {
+export function finalizerFromEnv(pool: Pool, log: Logger, defaultModel?: string): Finalizer {
   const env = loadEnv({
     NODE_ENV: z.string().optional(),
     ENABLE_DEV_LOGIN: envs.bool(false),
@@ -47,6 +47,7 @@ export function finalizerFromEnv(pool: Pool, log: Logger): Finalizer {
     github,
     webUrl: env.WEB_URL,
     enableDevLogin: env.ENABLE_DEV_LOGIN,
+    defaultModel,
   });
 }
 

@@ -1,12 +1,14 @@
 :8000 {
-  handle /v1/* {
-    reverse_proxy api:3001 {
-      flush_interval -1   # server-sent events must not be buffered
-    }
-  }
-  handle {
-    root * /srv
-    try_files {path} /index.html
-    file_server
-  }
+	header Content-Security-Policy "default-src 'self'; script-src 'self' {$CLERK_FRONTEND_API_URL} https://challenges.cloudflare.com https://*.protect.clerk.com; connect-src 'self' {$CLERK_FRONTEND_API_URL} https://*.protect.clerk.com:*; img-src 'self' data: https://img.clerk.com; worker-src 'self' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; frame-src 'self' https://challenges.cloudflare.com https://*.protect.clerk.com; form-action 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'"
+
+	handle /v1/* {
+		reverse_proxy api:3001 {
+			flush_interval -1 # server-sent events must not be buffered
+		}
+	}
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
 }

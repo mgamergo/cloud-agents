@@ -30,7 +30,12 @@ function setup(provider = new FakeProvider(), overrides: Partial<OrchestratorCon
     deploymentId: "test",
     runTokenSecret: "s".repeat(32),
     sandbox: { image: "img", network: "none", cpu: 1, memoryMb: 256, pidsLimit: 64, runtime: "runc" },
-    sandboxEnv: { gatewayUrl: "ws://gw", llmBaseUrl: "http://llm", gitBaseUrl: "http://git" },
+    sandboxEnv: {
+      gatewayUrl: "ws://gw",
+      llmBaseUrl: "http://llm",
+      gitBaseUrl: "http://git",
+      agentModel: "claude-opus-5-5",
+    },
     maxConcurrent: 10,
     perOwnerLimit: 100,
     leaseSeconds: 30,
@@ -92,6 +97,7 @@ it("claims a queued run and provisions its sandbox", async () => {
       GATEWAY_URL: config.sandboxEnv.gatewayUrl,
       LLM_BASE_URL: config.sandboxEnv.llmBaseUrl,
       GIT_BASE_URL: config.sandboxEnv.gitBaseUrl,
+      AGENT_MODEL: config.sandboxEnv.agentModel,
     });
     expect(await verifyRunToken(config.runTokenSecret, sandbox?.spec.env.RUN_TOKEN)).toMatchObject({ runId });
     expect(sandbox?.spec.labels).toMatchObject({ "ca.task_id": taskId });
