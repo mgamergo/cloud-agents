@@ -25,12 +25,19 @@ const eventSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("message_delta"), usage: usageSchema.nullish() }),
 ]);
 
+function mergeCount(value: number | null | undefined, previous?: number): number {
+  // OpenRouter reports unsupported counts (notably cache creation) as null. Null means zero, while
+  // a missing field in a cumulative SSE delta means the upstream did not repeat the previous count.
+  if (value === null) return 0;
+  return value ?? previous ?? 0;
+}
+
 function mergeUsage(usage?: z.infer<typeof usageSchema> | null, previous?: Usage): Usage {
   return {
-    inputTokens: usage?.input_tokens ?? previous?.inputTokens ?? 0,
-    outputTokens: usage?.output_tokens ?? previous?.outputTokens ?? 0,
-    cacheReadTokens: usage?.cache_read_input_tokens ?? previous?.cacheReadTokens ?? 0,
-    cacheWriteTokens: usage?.cache_creation_input_tokens ?? previous?.cacheWriteTokens ?? 0,
+    inputTokens: mergeCount(usage?.input_tokens, previous?.inputTokens),
+    outputTokens: mergeCount(usage?.output_tokens, previous?.outputTokens),
+    cacheReadTokens: mergeCount(usage?.cache_read_input_tokens, previous?.cacheReadTokens),
+    cacheWriteTokens: mergeCount(usage?.cache_creation_input_tokens, previous?.cacheWriteTokens),
   };
 }
 
