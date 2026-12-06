@@ -42,4 +42,12 @@ it("does not treat typecheck or echoed test text as a test invocation", () => {
     event(6, "tool.result", "c", { exitCode: 0 }),
   ];
   expect(classifyToolActivity(events).map((item) => item.kind)).toEqual(["shell", "shell", "tests-pass"]);
+
+  const prefixed = [
+    event(1, "tool.call", "a", { command: "cd apps/web && bun test" }),
+    event(2, "tool.result", "a", { exitCode: 0 }),
+    event(3, "tool.call", "b", { command: "vitest --version" }),
+    event(4, "tool.result", "b", { exitCode: 0 }),
+  ];
+  expect(classifyToolActivity(prefixed).map((item) => item.kind)).toEqual(["tests-pass", "shell"]);
 });

@@ -52,13 +52,15 @@ function Composer({ prompt, setPrompt }: { prompt: string; setPrompt: (prompt: s
   const defaultModel = models.data?.items.find((model) => model.isDefault) ?? models.data?.items[0];
   const effectiveModels = selected ?? (defaultModel ? [defaultModel.id] : []);
   const requestedRepo = params.get("repo");
+  const appliedRepo = useRef(requestedRepo);
   useEffect(() => {
-    if (!requestedRepo || requestedRepo === repo) return;
+    if (!requestedRepo || requestedRepo === appliedRepo.current) return;
     const match = repos.data?.items.find((item) => item.fullName === requestedRepo);
     if (!match) return;
+    appliedRepo.current = requestedRepo;
     setRepo(match.fullName);
     setBranch(match.defaultBranch);
-  }, [requestedRepo, repo, repos.data]);
+  }, [requestedRepo, repos.data]);
 
   const start = useMutation({
     mutationFn: () =>

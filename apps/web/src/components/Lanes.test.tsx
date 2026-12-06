@@ -60,3 +60,16 @@ it("renders running and finished lanes differently", () => {
   expect(html).toMatch(/class="done" style="left:0%;width:/);
   expect(html).toContain('class="done" style="left:25%;width:25%');
 });
+
+it("does not count queue time as execution for a run cancelled before start", () => {
+  const cancelled = {
+    ...run("CANCELLED", "d32a32c9-53fc-43d7-b742-33f98bb91c33", "2026-11-28T08:01:00.000Z"),
+    startedAt: null,
+    prUrl: null,
+  };
+  const html = renderToStaticMarkup(
+    <Lanes runs={[cancelled]} models={[model]} now={Date.parse("2026-11-28T08:02:00.000Z")} />,
+  );
+  expect(html).toContain("Cancelled");
+  expect(html).toContain("<b>0 s</b>");
+});

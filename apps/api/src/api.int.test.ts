@@ -196,6 +196,7 @@ it("fans one task out to distinct allowed models atomically and validates the al
 
   const models = await app.inject({ url: "/v1/models", headers: { cookie } });
   expect(models.statusCode).toBe(200);
+  expect(models.json().configuredDefault).toBe("claude-opus-5-5");
   expect(models.json().items.map((item: { id: string }) => item.id)).toEqual([
     "qwen/qwen4-35b-a3b",
     "deepseek/deepseek-v4.1-flash",
@@ -295,6 +296,23 @@ it("rejects a task-wide retry while any newer attempt is active", async () => {
   const detail = await app.inject({ url: `/v1/tasks/${created.taskId}`, headers: { cookie } });
   const runs = TaskDetailView.parse(detail.json()).runs;
   expect(runs.filter((run) => run.model === "claude-opus-5-5").map((run) => run.attempt)).toEqual([1]);
+});
+
+it("treats a legacy null model as the configured default when adding models", async () => {
+  const cookie = await login("Legacy model");
+  const created = await createTask(cookie);
+  await db.pool.query(`UPDATE runs SET model = NULL WHERE id = $1`, [created.runId]);
+  const headers = { cookie };
+  expectError(
+    await app.inject({
+      method: "POST",
+      url: `/v1/tasks/${created.taskId}/runs`,
+      headers,
+      payload: { model: "claude-opus-5-5" },
+    }),
+    409,
+    "conflict",
+  );
 });
 
 it("rejects repos that are not configured", async () => {

@@ -209,6 +209,7 @@ export async function retryTask(
 ): Promise<MutationResult<RetryResult> | { kind: "repo_not_allowed" }> {
   try {
     return await withTx(pool, async (tx) => {
+      await tx.query(`SELECT id FROM tasks WHERE owner_id = $1 AND id = $2 FOR UPDATE`, [ownerId, taskId]);
       const { rows } = await tx.query<LatestRunRow>(
         `SELECT r.attempt, r.status, r.max_turns AS "maxTurns", r.token_budget AS "tokenBudget", r.model,
                 t.repo_full_name AS repo, t.installation_id::text AS "installationId"
@@ -281,9 +282,11 @@ export async function addTaskRun(
   ownerId: string,
   taskId: string,
   model: string,
+  defaultModel: string,
   enableDevLogin: boolean,
 ): Promise<MutationResult<RetryResult> | { kind: "repo_not_allowed" }> {
   return withTx(pool, async (tx) => {
+    await tx.query(`SELECT id FROM tasks WHERE owner_id = $1 AND id = $2 FOR UPDATE`, [ownerId, taskId]);
     const { rows } = await tx.query<LatestRunRow>(
       `SELECT r.attempt, r.status, r.max_turns AS "maxTurns", r.token_budget AS "tokenBudget", r.model,
               t.repo_full_name AS repo, t.installation_id::text AS "installationId"
@@ -293,10 +296,11 @@ export async function addTaskRun(
     );
     const first = rows[0];
     if (!first) return { kind: "not_found" };
-    if (rows.some((run) => run.model === model)) {
+    const effectiveModel = (run: LatestRunRow) => run.model ?? defaultModel;
+    if (rows.some((run) => effectiveModel(run) === model)) {
       return { kind: "conflict", message: "this task already uses that model" };
     }
-    if (new Set(rows.map((run) => run.model ?? "")).size >= 4) {
+    if (new Set(rows.map(effectiveModel)).size >= 4) {
       return { kind: "conflict", message: "a task can use at most four models" };
     }
     if (

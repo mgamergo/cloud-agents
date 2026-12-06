@@ -7,7 +7,7 @@ export type ToolActivity = { kind: ActivityKind; at: number; label: string; seq:
 const bashInput = z.object({ command: z.string() });
 const editorInput = z.object({ command: z.string(), path: z.string() });
 const testCommand =
-  /^\s*(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test\b|(?:npx\s+|pnpm\s+exec\s+|bunx\s+)?(?:vitest|jest)\b|pytest\b|go\s+test\b|cargo\s+test\b)/i;
+  /^\s*(?:(?:cd\s+\S+\s*&&\s*)*(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test\b|(?:npx\s+|pnpm\s+exec\s+|bunx\s+)?(?:vitest|jest)\b|pytest\b|go\s+test\b|cargo\s+test\b))/i;
 
 function exitCode(output: string, isError: boolean, explicit?: number | null): number | null {
   if (explicit !== undefined) return explicit;
@@ -38,7 +38,8 @@ export function classifyToolActivity(events: RunEvent[]): ToolActivity[] {
       const input = bashInput.safeParse(call.payload.input);
       const command = input.success ? input.data.command : "command";
       let kind: ActivityKind = "shell";
-      if (input.success && testCommand.test(command)) {
+      const metadataOnly = /(?:^|\s)--(?:version|help)\b/.test(command);
+      if (input.success && !metadataOnly && testCommand.test(command)) {
         const code = exitCode(event.payload.output, event.payload.isError, event.payload.exitCode);
         kind = code === 0 ? "tests-pass" : "tests-fail";
       }

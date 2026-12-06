@@ -36,6 +36,13 @@ export function LaneLegend() {
   );
 }
 
+function terminalOutcome(run: RunView, status: RunView["status"]): string {
+  if (run.prUrl) return "PR ready";
+  if (status === "CANCELLED") return "Cancelled";
+  if (status === "SUCCEEDED") return "No PR";
+  return "Failed";
+}
+
 export function Lanes({
   runs,
   models,
@@ -80,11 +87,13 @@ export function Lanes({
         const status = statuses[run.id] ?? run.status;
         const model = modelById(models, run.model);
         const runStart = Date.parse(run.startedAt ?? run.createdAt);
-        const runEnd = run.finishedAt
-          ? Date.parse(run.finishedAt)
-          : isTerminal(status) || !run.startedAt
-            ? runStart
-            : now;
+        const runEnd = !run.startedAt
+          ? runStart
+          : run.finishedAt
+            ? Date.parse(run.finishedAt)
+            : isTerminal(status)
+              ? runStart
+              : now;
         const left = Math.max(0, Math.min(100, ((runStart - start) / span) * 100));
         const width = Math.max(1, Math.min(100 - left, ((runEnd - runStart) / span) * 100));
         const activity = classifyToolActivity(eventsByRun[run.id] ?? []);
@@ -113,7 +122,7 @@ export function Lanes({
                 ))}
                 {done ? (
                   <span className={`flag ${run.prUrl ? "ok" : "bad"}`} style={{ left: `${left + width}%` }}>
-                    {run.prUrl ? `PR #${pr ?? "—"}` : "Failed"}
+                    {run.prUrl ? `PR #${pr ?? "—"}` : terminalOutcome(run, status)}
                   </span>
                 ) : (
                   <span className="now" style={{ left: `${left + width}%` }} />
@@ -135,15 +144,7 @@ export function Lanes({
               <b>{formatCost(run.costUsd)}</b> spent
             </div>
             <span className={`pill ${run.prUrl ? "ok" : done ? "bad" : "working"}`}>
-              {run.prUrl
-                ? "PR ready"
-                : done
-                  ? status === "CANCELLED"
-                    ? "Cancelled"
-                    : status === "SUCCEEDED"
-                      ? "No PR"
-                      : "Failed"
-                  : "Working"}
+              {run.prUrl ? "PR ready" : done ? terminalOutcome(run, status) : "Working"}
             </span>
           </div>
         );

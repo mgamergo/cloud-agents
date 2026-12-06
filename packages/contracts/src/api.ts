@@ -116,7 +116,7 @@ export const CatalogModel = z.object({
   isDefault: z.boolean(),
 });
 export type CatalogModel = z.infer<typeof CatalogModel>;
-export const ModelList = z.object({ items: z.array(CatalogModel) });
+export const ModelList = z.object({ items: z.array(CatalogModel), configuredDefault: z.string() });
 export type ModelList = z.infer<typeof ModelList>;
 
 export const RepoList = z.object({

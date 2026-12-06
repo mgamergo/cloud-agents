@@ -48,6 +48,7 @@ export function registerTaskRoutes(app: FastifyInstance, { pool, config }: ApiDe
   app.get("/v1/models", async (): Promise<ModelList> => {
     return {
       items: catalog.map((model) => ({ ...model, isDefault: model.id === defaultModel })),
+      configuredDefault: defaultModel,
     };
   });
 
@@ -105,7 +106,7 @@ export function registerTaskRoutes(app: FastifyInstance, { pool, config }: ApiDe
     const { id } = TaskParams.parse(request.params);
     const { model } = AddRunBody.parse(request.body);
     if (!allowedModels.has(model)) return sendError(reply, "invalid_request", "model is not enabled");
-    const result = await addTaskRun(pool, ownerId, id, model, config.enableDevLogin);
+    const result = await addTaskRun(pool, ownerId, id, model, defaultModel, config.enableDevLogin);
     if (result.kind === "repo_not_allowed")
       return sendError(reply, "repo_not_allowed", "this repository is not available");
     if (result.kind === "not_found") return sendError(reply, "not_found", "task not found");

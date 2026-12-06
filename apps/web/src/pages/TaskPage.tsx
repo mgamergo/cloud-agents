@@ -129,15 +129,19 @@ export function TaskPage() {
   });
   const models = useQuery({ queryKey: ["models"], queryFn: ({ signal }) => getModels(signal) });
   const stream = useTaskStream(taskId, task.data !== undefined);
-  const seenStatuses = useRef(new Set<string>());
+  const statusRefreshAttempts = useRef(new Map<string, number>());
+  const statusRefreshes = useRef(new Set<string>());
   useEffect(() => {
     const current = task.data?.runs ?? [];
     for (const [runId, status] of Object.entries(stream.statuses)) {
       const key = `${runId}:${status}`;
-      if (seenStatuses.current.has(key)) continue;
-      seenStatuses.current.add(key);
       const cached = current.find((run) => run.id === runId);
-      if (!cached || (isTerminal(status) && !cached.finishedAt)) void task.refetch();
+      const stale = !cached || (isTerminal(status) && !cached.finishedAt);
+      if (!stale || statusRefreshes.current.has(key) || (statusRefreshAttempts.current.get(key) ?? 0) >= 2)
+        continue;
+      statusRefreshAttempts.current.set(key, (statusRefreshAttempts.current.get(key) ?? 0) + 1);
+      statusRefreshes.current.add(key);
+      void task.refetch().finally(() => statusRefreshes.current.delete(key));
     }
   }, [stream.statuses, task]);
   const runs = task.data?.runs ?? [];

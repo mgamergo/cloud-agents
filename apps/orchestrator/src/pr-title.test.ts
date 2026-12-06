@@ -11,4 +11,5 @@ it("uses a clean first line of the task prompt", () => {
 
 it("ignores a punctuation-only first line when deriving a title", () => {
   expect(derivePullRequestTitle("...\nFix the checkout race")).toBe("Fix the checkout race");
+  expect(derivePullRequestTitle("---\nFix markdown divider handling")).toBe("Fix markdown divider handling");
 });
