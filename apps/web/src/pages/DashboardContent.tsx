@@ -5,7 +5,7 @@ import { ArrowRight, GitCompare, XCircle } from "lucide-react";
 import type { CSSProperties, FormEvent } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
-import { ApiRequestError, createTask, getModels, getRepos, getTasks, requestMessage } from "../api";
+import { createTask, getModels, getRepos, getTasks, requestMessage } from "../api";
 import { Lanes } from "../components/Lanes";
 import { ModelPicker } from "../components/ModelPicker";
 import { formatCost, relativeTime } from "../format";
@@ -72,15 +72,17 @@ function Composer({ prompt, setPrompt }: { prompt: string; setPrompt: (prompt: s
       void queryClient.invalidateQueries({ queryKey: ["shell-tasks"] });
       void navigate(`/tasks/${taskId}`);
     },
-    onError: (error) => {
-      if (!(error instanceof ApiRequestError) || error.status === 408 || error.status >= 500) return;
-    },
   });
 
   function submit(event?: FormEvent) {
     event?.preventDefault();
-    if (!start.isPending && prompt.trim() && effectiveRepo && effectiveBranch && effectiveModels.length)
+    if (!start.isPending && prompt.trim() && effectiveRepo && effectiveBranch && effectiveModels.length) {
+      const fingerprint = JSON.stringify([effectiveRepo, effectiveBranch, prompt.trim(), effectiveModels]);
+      if (submission.current?.fingerprint !== fingerprint) {
+        submission.current = { fingerprint, key: crypto.randomUUID() };
+      }
       start.mutate();
+    }
   }
 
   const ready = Boolean(prompt.trim() && effectiveRepo && effectiveBranch && effectiveModels.length);
