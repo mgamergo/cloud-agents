@@ -1,7 +1,8 @@
 /**
- * USD per million tokens. Prices change: production reads them from config, this is the default table
- * for the one model the agent uses. Source: Anthropic's published pricing for Claude Opus 5.5.
- * Cache writes (5-minute TTL) are billed at 1.25x the input price.
+ * USD per million tokens. Prices change: this is the default table for the default Claude model.
+ * Source: Anthropic's published pricing for Claude Opus 5.5. Other models need provider-specific
+ * pricing before their cost figures can be treated as exact. Cache writes (5-minute TTL) are billed
+ * at 1.25x the input price.
  */
 export const DEFAULT_PRICES = {
   inputPerMTok: 4,

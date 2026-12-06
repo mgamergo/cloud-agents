@@ -3,5 +3,6 @@ import { DashboardContent } from "./DashboardContent";
 
 export function ClerkDashboardPage() {
   const clerk = useClerk();
-  return <DashboardContent signOutIdentity={() => clerk.signOut()} />;
+  // A callback replaces Clerk's own navigation; the app routes to /login after both sign-outs finish.
+  return <DashboardContent signOutIdentity={() => clerk.signOut(() => Promise.resolve())} />;
 }

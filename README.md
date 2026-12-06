@@ -82,11 +82,32 @@ testing live publication, since a successful task pushes a branch and opens a dr
 - Set `MODEL_MODE=live` and set `ANTHROPIC_API_KEY` to a live Anthropic key.
 - Replace the development `RUN_TOKEN_SECRET` with a shared secret of at least 32 characters.
   Compose passes it to the proxy, gateway, and orchestrator.
-- The proxy defaults to `https://api.anthropic.com`. If you run the proxy directly with
-  `ANTHROPIC_BASE_URL`, the URL must use HTTPS in live mode. The supplied Compose file uses
-  the proxy default.
+- The proxy defaults to `ANTHROPIC_BASE_URL=https://api.anthropic.com`; in live mode the URL must use HTTPS.
+- The adapter defaults to `AGENT_MODEL=claude-opus-5-5`. Set it to another Claude model ID to change the
+  model without changing the endpoint.
 
 Run `bun run stack:up` to apply the Compose settings.
+
+### OpenRouter
+
+OpenRouter's Anthropic-compatible endpoint can run non-Claude models through the same proxy and adapter.
+Use the API root, not the Messages path: the proxy appends `/v1/messages` itself.
+
+```sh
+MODEL_MODE=live
+ANTHROPIC_BASE_URL=https://openrouter.ai/api
+ANTHROPIC_API_KEY=<OpenRouter key>
+AGENT_MODEL=qwen/qwen4-35b-a3b
+RUN_TOKEN_SECRET=<a new secret of at least 32 characters>
+```
+
+The adapter omits Anthropic's Claude-only server-side fallback for a non-Claude model ID. Usage responses
+that omit counts or report them as null are metered as zero. Token counts come from the model response,
+but `costUsd` still uses the default Claude price table in `packages/contracts/src/cost.ts`; treat it as
+an estimate until per-model pricing is configured.
+
+Run `bun run stack:up` after changing these values. `AGENT_MODEL` is passed to each sandbox at creation
+time, so already-running sandboxes keep the model they started with.
 
 ### GitHub App
 
@@ -114,10 +135,49 @@ For real users, configure an OIDC provider on the API:
 
 - `OIDC_ISSUER`, `OIDC_AUDIENCE` and `OIDC_JWKS_URL` (set all three to enable OIDC), plus `OIDC_ALGORITHM`
   (default `RS256`) and optionally `OIDC_AUTHORIZED_PARTY` (Clerk's `azp`).
-- With Clerk, create a JWT template with a dedicated audience and use your instance's issuer and JWKS URL.
 - Your front end signs the user in with the provider and posts the token to `POST /v1/auth/oidc`. The API
   verifies it against the JWKS (issuer, audience, expiry, subject and the pinned algorithm) and sets the
-  normal session cookie. The bundled login page is the dev flow only.
+  normal session cookie.
+
+#### Clerk front end
+
+The bundled React app can perform the Clerk sign-in and token exchange. In the Clerk Dashboard, create a
+JWT template with a dedicated audience, for example a template named `cloud-agents` whose claims include:
+
+```json
+{
+  "aud": "cloud-agents",
+  "name": "{{user.first_name}}"
+}
+```
+
+Use the template name and audience exactly in `infra/.env`. The issuer is the Clerk Frontend API origin;
+Clerk publishes its JWKS at that origin plus `/.well-known/jwks.json`.
+
+```sh
+VITE_CLERK_PUBLISHABLE_KEY=pk_test_or_live_...
+VITE_CLERK_JWT_TEMPLATE=cloud-agents
+CLERK_FRONTEND_API_URL=https://your-instance.clerk.accounts.dev
+OIDC_ISSUER=https://your-instance.clerk.accounts.dev
+OIDC_AUDIENCE=cloud-agents
+OIDC_JWKS_URL=https://your-instance.clerk.accounts.dev/.well-known/jwks.json
+# Optional, but recommended: the exact browser origin of this control plane.
+OIDC_AUTHORIZED_PARTY=http://127.0.0.1:8000
+```
+
+Clerk sign-in is enabled only when both `VITE_CLERK_PUBLISHABLE_KEY` and `VITE_CLERK_JWT_TEMPLATE` are
+present. They are build-time values: `bun run stack:up` reads them from `infra/.env` while building the
+React app, so changing them requires rerunning `stack:up`. The publishable key is designed for browser
+exposure; never put a Clerk secret key in a `VITE_` variable. `CLERK_FRONTEND_API_URL` is not baked into
+the React bundle; Compose passes it to Caddy, which uses that exact origin in the Content-Security-Policy
+for Clerk's frontend API. The policy also allows only the Cloudflare/Clerk protection, image, worker and
+inline-style sources required by Clerk, plus the Google Fonts hosts already used by the app.
+
+After component sign-in, the app fetches a token for `VITE_CLERK_JWT_TEMPLATE` and posts it to
+`POST /v1/auth/oidc`. Signing out of the control plane also signs out of Clerk when Clerk is enabled.
+Dev login remains on the page and remains controlled by the API's `ENABLE_DEV_LOGIN` setting; set it to
+`false` for an OIDC-only deployment. For HTTPS deployments also use `NODE_ENV=production` and
+`COOKIE_SECURE=true`.
 
 Repository access is deny-by-default for OIDC users: each owner needs an explicit grant for a repository
 and installation. Grants live in the `repo_grants` table and are managed by an operator; the owner ID is
