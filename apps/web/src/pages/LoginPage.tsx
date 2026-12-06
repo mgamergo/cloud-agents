@@ -33,6 +33,7 @@ export function LoginPage() {
     <main className="login-page">
       <section className="panel login-panel" aria-labelledby="login-title">
         <h1 id="login-title">Cloud Agents</h1>
+        <p className="text-muted">Sign in to hand coding tasks to agents.</p>
         {clerkConfig && (
           <Suspense fallback={<p role="status">Loading sign-in…</p>}>
             <ClerkLogin jwtTemplate={clerkConfig.jwtTemplate} onLoggedIn={completeLogin} />
@@ -91,7 +92,9 @@ export function LoginPage() {
           </form>
         )}
         {!devEnabled && !clerkConfig && (
-          <p className="text-muted">Development sign-in is disabled on this deployment.</p>
+          <p className="text-muted">
+            Sign-in isn't set up on this deployment. Configure Clerk or enable development sign-in.
+          </p>
         )}
       </section>
     </main>

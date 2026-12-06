@@ -206,7 +206,7 @@ export function Transcript({
         <div className="timeline" style={count ? { height: rows.getTotalSize() } : undefined}>
           {count === 0 && (
             <p className="timeline-empty text-muted">
-              {ended ? "No transcript events." : "Waiting for transcript events…"}
+              {ended ? "This run has no transcript." : "Waiting for the agent to start…"}
             </p>
           )}
           {rows.getVirtualItems().map((row) => {

@@ -106,7 +106,7 @@ export function Lanes({
               <span className="dot" />
               <div>
                 {model?.label ?? run.model ?? "Default model"}
-                <small>{done ? `${run.attempt} attempt${run.attempt === 1 ? "" : "s"}` : "Working"}</small>
+                <small>{done ? "Finished" : "Working"}</small>
               </div>
             </div>
             <div>
@@ -134,8 +134,8 @@ export function Lanes({
                   : latest
                     ? latest.label
                     : done
-                      ? (run.errorMessage ?? `Finished ${status.toLowerCase().replaceAll("_", " ")}`)
-                      : "Waiting for work"}
+                      ? (run.errorMessage ?? terminalOutcome(run, status))
+                      : "Starting a sandbox"}
               </div>
             </div>
             <div className="stat">

@@ -12,6 +12,7 @@ import { classifyToolActivity } from "../lanes/classify";
 import { modelById } from "../lanes/model";
 import { useTaskStream } from "../stream/useTaskStream";
 import { Empty } from "../ui/Empty";
+import { statusLabels } from "../ui/StatusPill";
 
 function duration(run: RunView) {
   if (!run.startedAt) return null;
@@ -67,17 +68,22 @@ function ResultCard({
       <div className="result-title">
         <b>{model?.label ?? run.model ?? "Default model"}</b>
         <span className="badge">
-          {[fastest ? "Fastest" : null, cheapest ? "Cheapest" : null].filter(Boolean).join(" · ") ||
-            run.status.toLowerCase().replaceAll("_", " ")}
+          {fastest && cheapest
+            ? "Fastest and cheapest"
+            : fastest
+              ? "Fastest"
+              : cheapest
+                ? "Cheapest"
+                : statusLabels[run.status]}
         </span>
       </div>
       <p className="text-muted break-anywhere">
         {run.errorMessage ??
           (run.prUrl
-            ? "Draft pull request opened"
+            ? "Opened a draft pull request"
             : isTerminal(run.status)
-              ? "Finished without a pull request"
-              : "Still working")}
+              ? "Finished without opening a pull request"
+              : "Working")}
       </p>
       <dl>
         <div>
@@ -93,7 +99,7 @@ function ResultCard({
           <dd>{testState(events)}</dd>
         </div>
         <div>
-          <dt>Changed files</dt>
+          <dt>Files</dt>
           <dd>{files}</dd>
         </div>
       </dl>
@@ -168,17 +174,15 @@ export function TaskPage() {
       {task.data && (
         <>
           <header className="task-hero">
-            <div className="eyebrow">Task comparison</div>
             <h1>{task.data.prompt}</h1>
             <div className="meta">
-              {task.data.repo} · base {task.data.baseBranch} · started {relativeTime(task.data.createdAt)}
+              {task.data.repo}, from {task.data.baseBranch}, started {relativeTime(task.data.createdAt)}
             </div>
           </header>
           <section className="section" aria-labelledby="lanes-title">
             <div className="section-head">
               <div>
-                <h2 id="lanes-title">Agent lanes</h2>
-                <p>Shared time axis with tool activity</p>
+                <h2 id="lanes-title">Progress</h2>
               </div>
               <LaneLegend />
             </div>
@@ -192,8 +196,7 @@ export function TaskPage() {
           <section className="section" aria-labelledby="compare-title">
             <div className="section-head">
               <div>
-                <h2 id="compare-title">Compare results</h2>
-                <p>Fastest and cheapest successful outcomes are marked</p>
+                <h2 id="compare-title">Results</h2>
               </div>
             </div>
             <div className="compare">

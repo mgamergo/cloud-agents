@@ -8,11 +8,10 @@ export function ModelsPage() {
   return (
     <div className="models-page">
       <header>
-        <div className="eyebrow">Model catalog</div>
-        <h1>Choose your agents</h1>
+        <h1>Models</h1>
         <p className="text-muted">
-          Catalog entries enabled by this deployment. Prices are OpenRouter reference rates; provider routing
-          can make cache costs estimates.
+          The models agents can use on this deployment. Choose one or more when you start a task. Prices are
+          in US dollars per million tokens; cache prices are estimates because they depend on the provider.
         </p>
       </header>
       {models.isPending && (
@@ -36,21 +35,19 @@ export function ModelsPage() {
               <p>{model.blurb}</p>
               <div className="price-list">
                 <span>
-                  <b>${model.inputPerMTok}</b>input / Mtok
+                  <b>${model.inputPerMTok}</b>input
                 </span>
                 <span>
-                  <b>${model.outputPerMTok}</b>output / Mtok
+                  <b>${model.outputPerMTok}</b>output
                 </span>
                 <span>
-                  <b>${model.cacheReadPerMTok}</b>cache read / Mtok
+                  <b>${model.cacheReadPerMTok}</b>cached input
                 </span>
                 <span>
-                  <b>${model.cacheWritePerMTok}</b>cache write / Mtok
+                  <b>${model.cacheWritePerMTok}</b>cache write
                 </span>
               </div>
-              <span className={`pill ${model.isDefault ? "ok" : "working"}`}>
-                {model.isDefault ? "Default" : "Enabled"}
-              </span>
+              {model.isDefault && <span className="pill ok">Default</span>}
             </article>
           ))}
         </div>

@@ -112,7 +112,7 @@ export class Finalizer {
           token,
         },
         async ({ paths, push }) => {
-          const summary = run.summary?.trim() || "Apply agent changes";
+          const summary = run.summary?.trim() || "The agent didn't write a summary.";
           const title = derivePullRequestTitle(spec.prompt);
           const files = paths
             .map((path) => JSON.stringify(path))
@@ -129,7 +129,7 @@ export class Finalizer {
             `${modelLabel} (\`${modelId}\`)`,
             "## Changed files",
             files,
-            `[Run transcript](${webUrl}/runs/${runId}) · Cost: $${costUsd(run, run.model, this.deps.defaultModel).toFixed(4)}`,
+            `[Run transcript](${webUrl}/runs/${runId}). Model cost: $${costUsd(run, run.model, this.deps.defaultModel).toFixed(4)}.`,
           ].join("\n\n");
           checkPullRequestText(`${title}\n${body}`);
           // Always reconcile the branch first: an existing PR only counts if its head is still our commit.

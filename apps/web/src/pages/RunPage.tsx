@@ -77,7 +77,9 @@ function TryAnotherModel({ taskId, used }: { taskId: string; used: (string | nul
       >
         Try another model
       </button>
-      {add.isError && <span role="alert">{requestMessage(add.error, "Could not add the run.")}</span>}
+      {add.isError && (
+        <span role="alert">{requestMessage(add.error, "Couldn't start the other model. Try again.")}</span>
+      )}
     </span>
   );
 }
@@ -134,7 +136,7 @@ function RunDetail({ runId }: { runId: string }) {
   return (
     <div className="run-page">
       <Link className="back-link" to={run ? `/tasks/${run.taskId}` : "/"}>
-        <ArrowLeft size={16} aria-hidden="true" /> {run ? "Compare task" : "Home"}
+        <ArrowLeft size={16} aria-hidden="true" /> {run ? "Back to task" : "Home"}
       </Link>
       {runQuery.isPending && (
         <Empty>
@@ -174,12 +176,12 @@ function RunDetail({ runId }: { runId: string }) {
               <div className="run-actions">
                 {canCancel && !cancel.isSuccess && !confirming && (
                   <Button size="sm" variant="danger" onClick={() => setConfirming(true)}>
-                    Cancel
+                    Cancel run
                   </Button>
                 )}
                 {cancel.isSuccess && (
                   <p className="text-sm text-muted" role="status">
-                    Cancel requested
+                    Cancelling
                   </p>
                 )}
                 {terminal && (
@@ -197,12 +199,12 @@ function RunDetail({ runId }: { runId: string }) {
             </div>
             {canCancel && confirming && (
               <div className="panel flex flex-wrap items-center gap-3">
-                <p>Cancel this run?</p>
+                <p>Stop this agent? It won't open a pull request.</p>
                 <Button size="sm" onClick={() => setConfirming(false)} disabled={cancel.isPending}>
                   Keep running
                 </Button>
                 <Button size="sm" variant="danger" onClick={() => cancel.mutate()} loading={cancel.isPending}>
-                  {cancel.isPending ? "Requesting cancellation…" : "Cancel run"}
+                  {cancel.isPending ? "Cancelling…" : "Cancel run"}
                 </Button>
               </div>
             )}
@@ -266,7 +268,7 @@ function RunDetail({ runId }: { runId: string }) {
                       <b>{relativeTime(run.createdAt)}</b>created
                     </span>
                     <span>
-                      <b>{formatCost(run.costUsd)}</b>server cost
+                      <b>{formatCost(run.costUsd)}</b>cost
                     </span>
                     <span>
                       <b>{formatTokens(run.inputTokens)}</b>input tokens

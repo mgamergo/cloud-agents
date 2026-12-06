@@ -34,15 +34,15 @@ export function ClerkLogin({ jwtTemplate, onLoggedIn }: ClerkLoginProps) {
 
   return (
     <section className="clerk-login" aria-labelledby="clerk-login-title">
-      <h2 id="clerk-login-title">Sign in with Clerk</h2>
+      <h2 id="clerk-login-title" className="sr-only">
+        Sign in
+      </h2>
       {isSignedIn ? (
         <div className="grid gap-4">
           {login.isPending && <p role="status">Completing sign-in…</p>}
           {login.isError && (
             <>
-              <p role="alert">
-                {requestMessage(login.error, "Could not complete Clerk sign-in. Try again.")}
-              </p>
+              <p role="alert">{requestMessage(login.error, "Sign-in didn't finish. Try again.")}</p>
               <Button
                 onClick={() => {
                   exchangeStarted.current = false;

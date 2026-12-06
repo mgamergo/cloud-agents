@@ -17,10 +17,10 @@ import { Empty } from "../ui/Empty";
 export { endSession } from "../components/AppShell";
 
 const suggestions = [
-  "Find a small bug and fix it",
-  "Add a missing test around an edge case",
-  "Improve error messages without changing behavior",
-  "Refactor duplicated logic into a helper",
+  "Fix the failing test",
+  "Add tests for an edge case",
+  "Make an error message clearer",
+  "Move duplicated code into a helper",
 ];
 
 function firstLine(prompt: string) {
@@ -93,7 +93,7 @@ function Composer({ prompt, setPrompt }: { prompt: string; setPrompt: (prompt: s
       <div className="composer-inner">
         <textarea
           aria-label="Task prompt"
-          placeholder="Describe the change you want the agents to make…"
+          placeholder="Describe the change, for example: fix the failing test in src/math.js"
           value={prompt}
           maxLength={20_000}
           onChange={(event) => setPrompt(event.target.value)}
@@ -141,7 +141,9 @@ function Composer({ prompt, setPrompt }: { prompt: string; setPrompt: (prompt: s
             <button className="btn primary" type="submit" disabled={!ready || start.isPending}>
               {start.isPending
                 ? "Starting…"
-                : `Start ${effectiveModels.length || 1} agent${effectiveModels.length === 1 ? "" : "s"}`}{" "}
+                : effectiveModels.length > 1
+                  ? `Start ${effectiveModels.length} agents`
+                  : "Start agent"}{" "}
               <ArrowRight size={15} />
             </button>
             <small>⌘/Ctrl + Enter</small>
@@ -150,7 +152,7 @@ function Composer({ prompt, setPrompt }: { prompt: string; setPrompt: (prompt: s
       </div>
       {(repos.isError || models.isError || start.isError) && (
         <p role="alert">
-          {requestMessage(repos.error ?? models.error ?? start.error, "Could not start agents.")}
+          {requestMessage(repos.error ?? models.error ?? start.error, "The task didn't start. Try again.")}
         </p>
       )}
     </form>
@@ -237,11 +239,10 @@ export function DashboardContent() {
   return (
     <div className="home">
       <section className="hero">
-        <div className="eyebrow">Parallel coding agents</div>
-        <h1>One task. Four answers.</h1>
+        <h1>Hand off a coding task. Get back a draft pull request.</h1>
         <p>
-          Fan a change out to cheap frontier models, watch each lane live, and compare the pull requests they
-          open.
+          An agent clones your repository into its own sandbox, makes the change, and runs your tests while
+          you watch. When it's done, it opens a draft pull request for you to review.
         </p>
         <Composer prompt={prompt} setPrompt={setPrompt} />
         <fieldset className="chips">
@@ -263,10 +264,7 @@ export function DashboardContent() {
         <section className="section" aria-labelledby="running-title">
           <div className="section-head">
             <div>
-              <h2 id="running-title">Running now</h2>
-              <p>
-                {active.length} task{active.length === 1 ? "" : "s"} in flight
-              </p>
+              <h2 id="running-title">In progress</h2>
             </div>
           </div>
           {active.slice(0, 3).map((task) => (
@@ -284,7 +282,6 @@ export function DashboardContent() {
         <div className="section-head">
           <div>
             <h2 id="recent-title">Recent tasks</h2>
-            <p>Results, failures and comparisons</p>
           </div>
         </div>
         {tasks.isPending && (
@@ -297,7 +294,9 @@ export function DashboardContent() {
             <span role="alert">{requestMessage(tasks.error, "Could not load tasks.")}</span>
           </Empty>
         )}
-        {tasks.data && items.length === 0 && <Empty>No tasks yet. Start one above.</Empty>}
+        {tasks.data && items.length === 0 && (
+          <Empty>No tasks yet. Describe a change above to start one.</Empty>
+        )}
         {items.length > 0 && (
           <div className="panel recent-list">
             {items.map((task) => (

@@ -73,21 +73,15 @@ export function ModelPicker({
             <i className="dot" style={{ "--c": model.hue } as CSSProperties} key={model.id} />
           ))}
         </span>
-        <span>{selected.length} selected</span>
+        <span>{selectedModels.length === 1 ? selectedModels[0]?.label : `${selected.length} models`}</span>
         <ChevronDown size={15} aria-hidden="true" />
       </button>
       {open &&
         createPortal(
-          <div
-            className="picker-pop"
-            ref={popover}
-            style={position}
-            role="dialog"
-            aria-label="Choose up to four models"
-          >
+          <div className="picker-pop" ref={popover} style={position} role="dialog" aria-label="Choose models">
             <div className="picker-head">
-              <span>Choose up to four models</span>
-              <span>{selected.length}/4</span>
+              <span>Each model gets its own sandbox and opens its own pull request.</span>
+              {selected.length >= 4 && <span>You can run 4 at once.</span>}
             </div>
             {models.map((model) => {
               const active = selected.includes(model.id);

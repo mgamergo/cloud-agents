@@ -102,7 +102,7 @@ export function AppShell({ children }: { children?: ReactNode }) {
               </span>
               <div className="me-copy" title={me.name}>
                 <b>{me.name}</b>
-                <small>{clerkConfig ? "Signed in with Clerk" : "Signed in"}</small>
+                <small>Signed in</small>
               </div>
               <button
                 type="button"
