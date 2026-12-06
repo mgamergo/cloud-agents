@@ -16,6 +16,52 @@ export const TOOL_DEFINITIONS = [
   { type: "text_editor_20250728", name: "str_replace_based_edit_tool", max_characters: MODEL_LIMIT },
 ] as const;
 
+/**
+ * The same tools described as ordinary custom tools, for models that do not know Anthropic's tool types.
+ * Names and input shapes match the Anthropic tools, so the handlers below serve both. The schemas are flat
+ * objects because several gateways reject a top-level `oneOf`; the handlers validate each command's fields.
+ */
+export const CUSTOM_TOOL_DEFINITIONS = [
+  {
+    name: "bash",
+    description:
+      "Run a command in a persistent bash shell at the repository root. State such as the working directory " +
+      "and exported variables persists between calls. Set restart to true to start a fresh shell.",
+    input_schema: {
+      type: "object",
+      properties: {
+        command: { type: "string", description: "The bash command to run." },
+        restart: { type: "boolean", description: "Restart the shell instead of running a command." },
+      },
+    },
+  },
+  {
+    name: "str_replace_based_edit_tool",
+    description:
+      "View, create and edit files. view shows a file with line numbers or lists a directory. create writes " +
+      "file_text to a new file. str_replace replaces old_str, which must match exactly once, with new_str. " +
+      "insert adds insert_text after line insert_line (0 inserts at the top).",
+    input_schema: {
+      type: "object",
+      properties: {
+        command: { type: "string", enum: ["view", "create", "str_replace", "insert"] },
+        path: { type: "string", description: "Path relative to the repository root." },
+        view_range: {
+          type: "array",
+          items: { type: "integer" },
+          description: "Optional [start, end] line range for view; end -1 means end of file.",
+        },
+        file_text: { type: "string", description: "Content for create." },
+        old_str: { type: "string", description: "Exact text to replace for str_replace." },
+        new_str: { type: "string", description: "Replacement text for str_replace." },
+        insert_line: { type: "integer", description: "Line after which to insert, for insert." },
+        insert_text: { type: "string", description: "Text to insert, for insert." },
+      },
+      required: ["command", "path"],
+    },
+  },
+] as const;
+
 const BashInput = z.union([z.object({ restart: z.literal(true) }), z.object({ command: z.string().min(1) })]);
 
 export type ToolContext = {

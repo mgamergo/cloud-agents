@@ -139,6 +139,25 @@ describe("agent loop", () => {
     }
   });
 
+  it("describes the tools as custom schemas for models without Anthropic tool types", async () => {
+    for (const [model, typed] of [
+      ["claude-opus-5-5", true],
+      ["qwen/qwen4-35b-a3b", false],
+    ] as const) {
+      const m = scripted([reply("end_turn", [{ type: "text", text: "ok" }])]);
+      await runAgent(SPEC, deps(m.call, undefined, model));
+      const tools = m.requests[0]?.tools ?? [];
+      expect(tools.map((t) => ("name" in t ? t.name : undefined))).toEqual([
+        "bash",
+        "str_replace_based_edit_tool",
+      ]);
+      for (const tool of tools) {
+        expect("type" in tool).toBe(typed);
+        expect("input_schema" in tool).toBe(!typed);
+      }
+    }
+  });
+
   it("emits zero usage when a response omits usage or reports null counts", async () => {
     const end = { type: "text", text: "ok" };
     const responses = [

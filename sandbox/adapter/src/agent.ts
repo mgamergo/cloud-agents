@@ -8,7 +8,7 @@ import type {
 } from "@anthropic-ai/sdk/resources/beta/messages";
 import type { ErrorCode, RunEventDraft, RunSpec } from "@ca/contracts";
 import { DEFAULT_AGENT_MODEL, isClaudeModel } from "@ca/contracts";
-import { runTool, TOOL_DEFINITIONS, type ToolContext } from "./tools/index.ts";
+import { CUSTOM_TOOL_DEFINITIONS, runTool, TOOL_DEFINITIONS, type ToolContext } from "./tools/index.ts";
 import { previewInput } from "./tools/truncate.ts";
 
 const MAX_TOKENS = 64_000;
@@ -79,9 +79,12 @@ export async function runAgent(spec: RunSpec, deps: AgentDeps): Promise<AgentRes
   const messages: BetaMessageParam[] = [{ role: "user", content: spec.prompt }];
   // Server-side fallback is an Anthropic/Claude feature. OpenRouter accepts the rest of the
   // Anthropic-shaped request for other models but rejects this parameter's Claude-specific form.
-  const fallback = isClaudeModel(model)
+  const claude = isClaudeModel(model);
+  const fallback = claude
     ? { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" as const }
     : {};
+  // Anthropic's tool types are known only to Claude; other models get the same tools as custom schemas.
+  const toolDefinitions = claude ? [...TOOL_DEFINITIONS] : [...CUSTOM_TOOL_DEFINITIONS];
 
   for (let turn = 1; turn <= spec.maxTurns; turn++) {
     if (signal.aborted) throw new CancelledError("cancelled");
@@ -93,7 +96,7 @@ export async function runAgent(spec: RunSpec, deps: AgentDeps): Promise<AgentRes
       model,
       max_tokens: MAX_TOKENS,
       system,
-      tools: [...TOOL_DEFINITIONS],
+      tools: toolDefinitions,
       messages,
       thinking: { type: "adaptive" },
       // Coding work repays a higher effort; Opus 5.5 defaults to medium.
