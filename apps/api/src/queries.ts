@@ -213,7 +213,7 @@ export async function retryTask(
         `SELECT r.attempt, r.status, r.max_turns AS "maxTurns", r.token_budget AS "tokenBudget", r.model,
                 t.repo_full_name AS repo, t.installation_id::text AS "installationId"
            FROM runs r JOIN tasks t ON t.id = r.task_id
-          WHERE t.owner_id = $1 AND t.id = $2 ORDER BY r.attempt FOR UPDATE OF r`,
+          WHERE t.owner_id = $1 AND t.id = $2 ORDER BY r.attempt, r.id FOR UPDATE OF r`,
         [ownerId, taskId],
       );
       if (!rows[0]) return { kind: "not_found" };
@@ -288,7 +288,7 @@ export async function addTaskRun(
       `SELECT r.attempt, r.status, r.max_turns AS "maxTurns", r.token_budget AS "tokenBudget", r.model,
               t.repo_full_name AS repo, t.installation_id::text AS "installationId"
          FROM runs r JOIN tasks t ON t.id = r.task_id
-        WHERE t.owner_id = $1 AND t.id = $2 FOR UPDATE OF r`,
+        WHERE t.owner_id = $1 AND t.id = $2 ORDER BY r.attempt, r.id FOR UPDATE OF r`,
       [ownerId, taskId],
     );
     const first = rows[0];

@@ -80,7 +80,11 @@ export function Lanes({
         const status = statuses[run.id] ?? run.status;
         const model = modelById(models, run.model);
         const runStart = Date.parse(run.startedAt ?? run.createdAt);
-        const runEnd = run.finishedAt ? Date.parse(run.finishedAt) : isTerminal(status) ? runStart : now;
+        const runEnd = run.finishedAt
+          ? Date.parse(run.finishedAt)
+          : isTerminal(status) || !run.startedAt
+            ? runStart
+            : now;
         const left = Math.max(0, Math.min(100, ((runStart - start) / span) * 100));
         const width = Math.max(1, Math.min(100 - left, ((runEnd - runStart) / span) * 100));
         const activity = classifyToolActivity(eventsByRun[run.id] ?? []);

@@ -14,13 +14,16 @@ export type TokenUsage = {
   cacheWriteTokens: number;
 };
 
-/** Prices for a catalog model. Unknown legacy rows conservatively use the deployment default's table. */
+/** Prices for a catalog model. Unknown rows conservatively fall back to the configured/default Claude table. */
 export function pricesForModel(
   model: string | null | undefined,
   fallbackModel = DEFAULT_AGENT_MODEL,
 ): Prices {
-  const found = modelCatalogEntry(model ?? fallbackModel) ?? modelCatalogEntry(fallbackModel);
-  if (!found) throw new Error(`model ${fallbackModel} is missing from the model catalog`);
+  const found =
+    modelCatalogEntry(model ?? fallbackModel) ??
+    modelCatalogEntry(fallbackModel) ??
+    modelCatalogEntry(DEFAULT_AGENT_MODEL);
+  if (!found) throw new Error("default model is missing from the model catalog");
   const { inputPerMTok, outputPerMTok, cacheReadPerMTok, cacheWritePerMTok } = found;
   return { inputPerMTok, outputPerMTok, cacheReadPerMTok, cacheWritePerMTok };
 }

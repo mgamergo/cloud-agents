@@ -16,3 +16,8 @@ it("meters Claude cache reads and writes", () => {
     ),
   ).toBe(5.2);
 });
+
+it("prices a backwards-compatible configured model with the conservative default table", () => {
+  const usage = { inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+  expect(costUsd(usage, "anthropic/claude-future", "anthropic/claude-future")).toBe(4);
+});
