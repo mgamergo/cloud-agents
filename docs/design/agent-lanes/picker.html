@@ -1,0 +1,61 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cloud Agents</title><link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,650;12..96,750&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="base.css"><link rel="stylesheet" href="v2.css"></head><body><div class="app"><aside class="rail">
+    <div class="brand"><span class="brand-mark" aria-hidden="true"></span>Cloud Agents</div>
+    <nav class="nav" aria-label="Main">
+      <a href="#"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>Home</a>
+      <a href="#"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h10"/></svg>Tasks<span class="count">3 running</span></a>
+      <a href="#"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>Models</a>
+    </nav>
+    <div>
+      <h2>Repositories</h2>
+      <div class="repo-list">
+        <a href="#">cloud-agents-throwaway<span>main</span></a>
+      </div>
+    </div>
+    <div class="me"><span class="avatar">CS</span><div>Chaitanya<small>Signed in with Clerk</small></div></div>
+  </aside><main><div class="compose-wrap">
+      <div class="aura" aria-hidden="true"></div>
+      <h1>Describe a change. Agents race to open the PR.</h1>
+      <p class="sub">Run one agent, or race several models on the same task and keep the best pull request.</p>
+      <div class="composer">
+        <label class="sr" for="task" hidden>Task</label>
+        <textarea id="task" placeholder="Fix the failing test in src/math.js and add a case for negative numbers"></textarea>
+        <div class="bar">
+          <button class="chip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4h12l4 4v12H4z"/></svg>mgamergo/cloud-agents-throwaway</button>
+          <button class="chip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="6" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 8v8M18 10c0 4-6 3-12 6"/></svg><span class="code">main</span></button>
+          <div class="models" role="group" aria-label="Models">
+            <span class="m" style="--c: var(--deepseek)">DeepSeek V4.1 Flash</span>
+            <span class="m" style="--c: var(--qwen)">Qwen4 35B</span>
+            <span class="m" style="--c: var(--gemma)">Gemma 4 26B</span>
+            <span class="add-model" title="Add model">+</span><div class="picker" role="dialog" aria-label="Choose models">
+<div class="picker-head"><b>Models</b><span>Pick up to 4. Each one runs as its own agent.</span></div>
+<label class="opt on" style="--c: var(--deepseek)"><input type="checkbox" checked><span class="dot"></span><span class="nm">DeepSeek V4.1 Flash<small>1M context, strong at small fixes</small></span><span class="price">$0.05 / $0.48</span></label>
+<label class="opt on" style="--c: var(--qwen)"><input type="checkbox" checked><span class="dot"></span><span class="nm">Qwen4 35B<small>Fast mixture-of-experts coder</small></span><span class="price">$0.06 / $0.36</span></label>
+<label class="opt on" style="--c: var(--gemma)"><input type="checkbox" checked><span class="dot"></span><span class="nm">Gemma 4 26B<small>Google open model</small></span><span class="price">$0.07 / $0.23</span></label>
+<label class="opt" style="--c: var(--glm)"><input type="checkbox"><span class="dot"></span><span class="nm">GLM 5.3 Flash<small>1M context</small></span><span class="price">$0.15 / $0.50</span></label>
+<label class="opt" style="--c: var(--mistral)"><input type="checkbox"><span class="dot"></span><span class="nm">Mistral Small<small>Compact and steady with tools</small></span><span class="price">$0.15 / $0.60</span></label>
+<label class="opt" style="--c: var(--oss)"><input type="checkbox"><span class="dot"></span><span class="nm">gpt-oss 120B<small>OpenAI open-weight model</small></span><span class="price">$0.09 / $0.36</span></label>
+<div class="picker-foot">Prices per million input / output tokens, via OpenRouter.</div></div>
+          </div>
+          <span class="spacer"></span>
+          <button class="start">Start 3 agents <kbd>⌘↵</kbd></button>
+        </div>
+      </div>
+      <div class="hint">
+        <button>Add tests for edge cases</button><button>Fix the failing test</button><button>Tidy up the README</button>
+      </div>
+    </div>
+
+    <section><div class="sec-head"><h2>Running now</h2><a href="#">All tasks</a></div>
+<article class="task"><div class="task-top"><div><h3>Fix the failing test in src/math.js</h3><p>cloud-agents-throwaway, from main, started 1 min ago</p></div><span class="right">3 agents, 1 PR ready</span></div>
+<div class="axis"><span></span><div class="ticks"><span>0s</span><span>30s</span><span>60s</span><span>90s</span><span>2m</span></div><span></span><span></span></div><div class="lane" style="--c: var(--deepseek)">
+  <div class="who"><span class="dot"></span><div>DeepSeek V4.1 Flash<small>Done in 9 turns</small></div></div>
+  <div><div class="track"><span class="done" style="--w:58%"></span><i class="" style="--x:3%"></i><i class="" style="--x:8%"></i><i class="b" style="--x:14%"></i><i class="" style="--x:20%"></i><i class="e" style="--x:27%"></i><i class="b" style="--x:33%"></i><i class="f" style="--x:38%"></i><i class="e" style="--x:45%"></i><i class="b" style="--x:51%"></i><i class="p" style="--x:56%"></i><span class="flag" style="--w:58%">PR #4</span></div><div class="doing">Opened draft PR #4</div></div>
+  <div class="stat"><b>58s</b><br><b>$0.0021</b> spent</div><span class="pill ok">PR ready</span></div><div class="lane" style="--c: var(--qwen)">
+  <div class="who"><span class="dot"></span><div>Qwen4 35B<small>Turn 6</small></div></div>
+  <div><div class="track"><span class="done" style="--w:41%"></span><i class="" style="--x:4%"></i><i class="b" style="--x:11%"></i><i class="" style="--x:18%"></i><i class="" style="--x:24%"></i><i class="e" style="--x:31%"></i><i class="b" style="--x:37%"></i><span class="now" style="--w:41%"></span></div><div class="doing">Running <code>npm test</code></div></div>
+  <div class="stat"><b>41s</b><br><b>$0.0009</b> spent</div><span class="pill working">Working</span></div><div class="lane" style="--c: var(--gemma)">
+  <div class="who"><span class="dot"></span><div>Gemma 4 26B<small>Turn 4</small></div></div>
+  <div><div class="track"><span class="done" style="--w:33%"></span><i class="" style="--x:5%"></i><i class="" style="--x:13%"></i><i class="b" style="--x:22%"></i><i class="" style="--x:29%"></i><span class="now" style="--w:33%"></span></div><div class="doing">Reading <code>test/math.test.js</code></div></div>
+  <div class="stat"><b>33s</b><br><b>$0.0004</b> spent</div><span class="pill working">Working</span></div><div class="legend"><span><i style="background:#C9CDF5"></i>Read</span><span><i style="background:#9DA6F0"></i>Shell</span><span><i style="background:var(--action)"></i>Edit</span><span><i style="background:var(--ok)"></i>Tests pass</span><span><i style="background:var(--bad)"></i>Tests fail</span></div></article></section></main></div></body></html>

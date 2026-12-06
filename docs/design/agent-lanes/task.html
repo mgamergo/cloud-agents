@@ -1,0 +1,37 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cloud Agents</title><link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,650;12..96,750&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="base.css"><link rel="stylesheet" href="v2.css"></head><body><div class="app"><aside class="rail">
+    <div class="brand"><span class="brand-mark" aria-hidden="true"></span>Cloud Agents</div>
+    <nav class="nav" aria-label="Main">
+      <a href="#"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>Home</a>
+      <a href="#"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h10"/></svg>Tasks<span class="count">3 running</span></a>
+      <a href="#"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>Models</a>
+    </nav>
+    <div>
+      <h2>Repositories</h2>
+      <div class="repo-list">
+        <a href="#">cloud-agents-throwaway<span>main</span></a>
+      </div>
+    </div>
+    <div class="me"><span class="avatar">CS</span><div>Chaitanya<small>Signed in with Clerk</small></div></div>
+  </aside><main><div><nav class="crumbs"><a href="#">Tasks</a><span>/</span><span>cloud-agents-throwaway</span></nav>
+<div class="task-head"><div><h1>Fix the failing test in src/math.js</h1><p>Started by you 4 min ago from <code style="font-family:var(--mono);font-size:13px">main</code>. 3 models ran in parallel.</p></div>
+<div class="actions"><a class="btn" href="#">Run again</a><a class="btn" href="#">Add a model</a></div></div></div>
+<section style="max-width:none"><article class="task"><div class="axis"><span></span><div class="ticks"><span>0s</span><span>30s</span><span>60s</span><span>90s</span><span>2m</span></div><span></span><span></span></div><div class="lane" style="--c: var(--deepseek)">
+  <div class="who"><span class="dot"></span><div>DeepSeek V4.1 Flash<small>9 turns</small></div></div>
+  <div><div class="track"><span class="done" style="--w:58%"></span><i class="" style="--x:3%"></i><i class="" style="--x:8%"></i><i class="b" style="--x:14%"></i><i class="" style="--x:20%"></i><i class="e" style="--x:27%"></i><i class="b" style="--x:33%"></i><i class="f" style="--x:38%"></i><i class="e" style="--x:45%"></i><i class="b" style="--x:51%"></i><i class="p" style="--x:56%"></i><span class="flag" style="--w:58%">PR #4</span></div><div class="doing">Opened draft PR #4</div></div>
+  <div class="stat"><b>58s</b><br><b>$0.0021</b> spent</div><span class="pill ok">PR ready</span></div><div class="lane" style="--c: var(--qwen)">
+  <div class="who"><span class="dot"></span><div>Qwen4 35B<small>7 turns</small></div></div>
+  <div><div class="track"><span class="done" style="--w:52%"></span><i class="" style="--x:4%"></i><i class="b" style="--x:11%"></i><i class="" style="--x:18%"></i><i class="" style="--x:24%"></i><i class="e" style="--x:31%"></i><i class="b" style="--x:37%"></i><i class="p" style="--x:44%"></i><i class="" style="--x:49%"></i><span class="flag" style="--w:52%">PR #5</span></div><div class="doing">Opened draft PR #5</div></div>
+  <div class="stat"><b>1m 4s</b><br><b>$0.0012</b> spent</div><span class="pill ok">PR ready</span></div><div class="lane" style="--c: var(--gemma)">
+  <div class="who"><span class="dot"></span><div>Gemma 4 26B<small>12 turns</small></div></div>
+  <div><div class="track"><span class="done" style="--w:94%"></span><i class="" style="--x:5%"></i><i class="" style="--x:13%"></i><i class="b" style="--x:22%"></i><i class="" style="--x:29%"></i><i class="e" style="--x:36%"></i><i class="b" style="--x:43%"></i><i class="f" style="--x:48%"></i><i class="e" style="--x:55%"></i><i class="b" style="--x:63%"></i><i class="f" style="--x:70%"></i><i class="e" style="--x:78%"></i><i class="b" style="--x:86%"></i><i class="f" style="--x:92%"></i><span class="flag" style="--w:94%">Failed</span></div><div class="doing">Stopped: tests still failing after 12 turns</div></div>
+  <div class="stat"><b>1m 53s</b><br><b>$0.0010</b> spent</div><span class="pill bad">No PR</span></div><div class="legend"><span><i style="background:#C9CDF5"></i>Read</span><span><i style="background:#9DA6F0"></i>Shell</span><span><i style="background:var(--action)"></i>Edit</span><span><i style="background:var(--ok)"></i>Tests pass</span><span><i style="background:var(--bad)"></i>Tests fail</span></div></article></section>
+<section style="max-width:none"><div class="sec-head"><h2>Compare results</h2><a href="#">Open all diffs</a></div><div class="results">
+<article class="result best" style="--c: var(--deepseek)"><header><span class="dot"></span>DeepSeek V4.1 Flash<span class="pill ok">Fastest</span></header>
+<p class="summary">Changed <code>add</code> to return <code>a + b</code> and added a test for negative numbers. All 3 tests pass.</p><div class="facts"><div><b>58s</b><span>time</span></div><div><b>$0.0021</b><span>cost</span></div><div><b>3/3</b><span>tests</span></div></div><div class="files"><div>src/math.js <span class="plus">+1</span> <span class="minus">−1</span></div><div>test/math.test.js <span class="plus">+4</span> <span class="minus">−0</span></div></div><footer><a class="btn" href="#">View run</a><a class="btn primary" href="#">Open PR</a></footer></article>
+<article class="result" style="--c: var(--qwen)"><header><span class="dot"></span>Qwen4 35B<span class="pill ok">Cheapest PR</span></header>
+<p class="summary">Fixed the operator in <code>add</code>. Did not add new tests. Both existing tests pass.</p><div class="facts"><div><b>1m 4s</b><span>time</span></div><div><b>$0.0012</b><span>cost</span></div><div><b>2/2</b><span>tests</span></div></div><div class="files"><div>src/math.js <span class="plus">+1</span> <span class="minus">−1</span></div></div><footer><a class="btn" href="#">View run</a><a class="btn primary" href="#">Open PR</a></footer></article>
+<article class="result" style="--c: var(--gemma)"><header><span class="dot"></span>Gemma 4 26B<span class="pill bad">No PR</span></header>
+<p class="summary">Rewrote the test instead of the function, so the assertion kept failing. Stopped after 12 turns.</p><div class="facts"><div><b>1m 53s</b><span>time</span></div><div><b>$0.0010</b><span>cost</span></div><div><b>1/2</b><span>tests</span></div></div><div class="files"><div>test/math.test.js <span class="plus">+2</span> <span class="minus">−2</span></div></div><footer><a class="btn" href="#">View run</a><a class="btn primary" href="#">Retry</a></footer></article>
+</div></section></main></div></body></html>
