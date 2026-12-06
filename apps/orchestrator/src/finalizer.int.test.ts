@@ -117,7 +117,7 @@ describe.skipIf(process.platform === "win32")("run finalization", () => {
       {
         draft: true,
         html_url: run?.prUrl,
-        title: "Make add() add the inputs",
+        title: expect.stringMatching(/^Make add\(\) add the inputs \(.+\)$/),
         body: expect.stringContaining("src/math.js"),
       },
     ]);

@@ -6,7 +6,7 @@ import { createPortal } from "react-dom";
 import { toggleModelSelection } from "../lanes/model";
 
 function price(model: CatalogModel) {
-  return `$${model.inputPerMTok}/$${model.outputPerMTok} per Mtok`;
+  return `$${model.inputPerMTok} in, $${model.outputPerMTok} out`;
 }
 
 /** Multi-select launcher. The popover is portaled because composer glow/overflow would clip it. */
@@ -44,11 +44,18 @@ export function ModelPicker({
         top: Math.min(rect.bottom + 8, window.innerHeight - 320),
       });
     };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setOpen(false);
+      trigger.current?.focus();
+    };
     reposition();
+    document.addEventListener("keydown", closeOnEscape);
     document.addEventListener("pointerdown", close);
     window.addEventListener("resize", reposition);
     window.addEventListener("scroll", reposition, true);
     return () => {
+      document.removeEventListener("keydown", closeOnEscape);
       document.removeEventListener("pointerdown", close);
       window.removeEventListener("resize", reposition);
       window.removeEventListener("scroll", reposition, true);
@@ -80,7 +87,9 @@ export function ModelPicker({
         createPortal(
           <div className="picker-pop" ref={popover} style={position} role="dialog" aria-label="Choose models">
             <div className="picker-head">
-              <span>Each model gets its own sandbox and opens its own pull request.</span>
+              <span>
+                Each model gets its own sandbox and opens its own pull request. Prices are per million tokens.
+              </span>
               {selected.length >= 4 && <span>You can run 4 at once.</span>}
             </div>
             {models.map((model) => {

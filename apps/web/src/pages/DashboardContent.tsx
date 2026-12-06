@@ -175,18 +175,22 @@ function LiveTaskLanes({ task }: { task: TaskView }) {
   );
 }
 
-function stateLabel(task: TaskView) {
-  if (task.runs.some((run) => !isTerminal(run.status))) return "running";
-  if (task.runs.every((run) => run.prUrl)) return `${task.runs.length} PRs`;
-  if (task.runs.some((run) => run.prUrl)) return "compare";
-  if (task.runs.every((run) => run.status === "CANCELLED")) return "cancelled";
-  if (task.runs.some((run) => run.status === "SUCCEEDED")) return "no PR";
-  return "failed";
+function taskOutcome(task: TaskView): { label: string; icon: "pr" | "failed" | null } {
+  const total = task.runs.length;
+  const opened = task.runs.filter((run) => run.prUrl).length;
+  if (task.runs.some((run) => !isTerminal(run.status))) return { label: "Running", icon: null };
+  if (opened === total) {
+    return { label: total === 1 ? "Pull request ready" : `${total} pull requests ready`, icon: "pr" };
+  }
+  if (opened > 0) return { label: `${opened} of ${total} opened a pull request`, icon: "pr" };
+  if (task.runs.every((run) => run.status === "CANCELLED")) return { label: "Cancelled", icon: null };
+  if (task.runs.some((run) => run.status === "SUCCEEDED")) return { label: "No pull request", icon: null };
+  return { label: "Failed", icon: "failed" };
 }
 
 function RecentRow({ task }: { task: TaskView }) {
   const models = useQuery({ queryKey: ["models"], queryFn: ({ signal }) => getModels(signal) });
-  const state = stateLabel(task);
+  const outcome = taskOutcome(task);
   return (
     <Link className="recent-row" to={`/tasks/${task.id}`}>
       <div>
@@ -207,17 +211,14 @@ function RecentRow({ task }: { task: TaskView }) {
           <span>{firstLine(task.prompt)}</span>
         </div>
         <div className="recent-meta">
-          {task.repo} · {relativeTime(task.createdAt)} ·{" "}
+          {task.repo}, {relativeTime(task.createdAt)},{" "}
           {formatCost(task.runs.reduce((sum, run) => sum + run.costUsd, 0))}
         </div>
       </div>
       <div className="recent-actions">
-        {state === "compare" || state.endsWith("PRs") ? (
-          <GitCompare size={15} aria-hidden="true" />
-        ) : state === "failed" ? (
-          <XCircle size={15} aria-hidden="true" />
-        ) : null}
-        <div>{state}</div>
+        {outcome.icon === "pr" && <GitCompare size={15} aria-hidden="true" />}
+        {outcome.icon === "failed" && <XCircle size={15} aria-hidden="true" />}
+        <div>{outcome.label}</div>
       </div>
     </Link>
   );

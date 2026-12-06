@@ -56,7 +56,15 @@ export function AppShell({ children }: { children?: ReactNode }) {
   const me = useOutletContext<Me>();
   const repos = useQuery({ queryKey: ["repos"], queryFn: ({ signal }) => getRepos(signal) });
   useQuery({ queryKey: ["models"], queryFn: ({ signal }) => getModels(signal) });
-  const tasks = useQuery({ queryKey: ["shell-tasks"], queryFn: ({ signal }) => getTasks(null, signal) });
+  const tasks = useQuery({
+    queryKey: ["shell-tasks"],
+    queryFn: ({ signal }) => getTasks(null, signal),
+    // Keep the running count honest while runs are active; stop polling once everything has settled.
+    refetchInterval: (query) =>
+      query.state.data?.items.some((task) => task.runs.some((run) => !isTerminal(run.status)))
+        ? 5_000
+        : false,
+  });
   const running = (tasks.data?.items ?? []).reduce(
     (count, task) => count + task.runs.filter((run) => !isTerminal(run.status)).length,
     0,

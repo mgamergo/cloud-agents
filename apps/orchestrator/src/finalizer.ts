@@ -113,13 +113,14 @@ export class Finalizer {
         },
         async ({ paths, push }) => {
           const summary = run.summary?.trim() || "The agent didn't write a summary.";
-          const title = derivePullRequestTitle(spec.prompt);
           const files = paths
             .map((path) => JSON.stringify(path))
             .join("\n")
             .slice(0, 15_000);
           const modelId = run.model ?? this.deps.defaultModel ?? DEFAULT_AGENT_MODEL;
           const modelLabel = modelCatalogEntry(modelId)?.label ?? modelId;
+          // Runs of one task share a prompt, so the model name is what tells their PRs apart.
+          const title = `${derivePullRequestTitle(spec.prompt)} (${modelLabel})`;
           const body = [
             "## Task",
             spec.prompt,

@@ -6,7 +6,7 @@ import type { CSSProperties } from "react";
 import { useEffect, useRef } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { getModels, getTask, requestMessage, retryRun } from "../api";
-import { LaneLegend, Lanes } from "../components/Lanes";
+import { Lanes } from "../components/Lanes";
 import { formatCost, formatDuration, relativeTime } from "../format";
 import { classifyToolActivity } from "../lanes/classify";
 import { modelById } from "../lanes/model";
@@ -26,9 +26,9 @@ function successful(run: RunView) {
 function testState(events: RunEvent[] | undefined) {
   const kinds = classifyToolActivity(events ?? []).map((item) => item.kind);
   const latest = [...kinds].reverse().find((kind) => kind === "tests-pass" || kind === "tests-fail");
-  if (latest === "tests-fail") return "failed";
-  if (latest === "tests-pass") return "passed";
-  return "not run";
+  if (latest === "tests-fail") return "Failed";
+  if (latest === "tests-pass") return "Passed";
+  return "Not run";
 }
 
 function ResultCard({
@@ -184,7 +184,6 @@ export function TaskPage() {
               <div>
                 <h2 id="lanes-title">Progress</h2>
               </div>
-              <LaneLegend />
             </div>
             <Lanes
               runs={runs}
