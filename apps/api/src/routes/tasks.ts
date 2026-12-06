@@ -67,6 +67,7 @@ export function registerTaskRoutes(app: FastifyInstance, { pool, config }: ApiDe
         ownerId,
         installationId: repo.installationId,
         idempotencyKey,
+        defaultModel,
       },
       config.enableDevLogin,
     );

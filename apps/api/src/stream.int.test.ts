@@ -249,6 +249,28 @@ async function expectThrough(stream: Awaited<ReturnType<typeof openStream>>, seq
   await stream.next((event) => isRunEvent(event) && event.id === seq);
 }
 
+it("multiplexes events for a run added after the task stream opened", async () => {
+  const cookie = await login("Task multiplex");
+  const created = await createRun(cookie);
+  const stream = await openStream(`/v1/tasks/${created.taskId}/stream`, { cookie });
+  await stream.next((event) => isStatus(event) && (event.data as StatusChange).runId === created.runId);
+
+  const added = await app.inject({
+    method: "POST",
+    url: `/v1/tasks/${created.taskId}/runs`,
+    headers: { cookie },
+    payload: { model: "qwen/qwen4-35b-a3b" },
+  });
+  expect(added.statusCode).toBe(201);
+  const addedRun = (added.json() as { runId: string }).runId;
+  await stream.next((event) => isStatus(event) && (event.data as StatusChange).runId === addedRun);
+  await appendEvent(cache.redis, log(addedRun, 1));
+  await stream.next(
+    (event) =>
+      isRunEvent(event) && (event.data as RunEvent).runId === addedRun && (event.data as RunEvent).seq === 1,
+  );
+});
+
 it("stitches history and the live tail without gaps or duplicates", async () => {
   const cookie = await login("Replay");
   const { runId } = await createRun(cookie);

@@ -3,7 +3,7 @@ import { isTerminal } from "@ca/contracts";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, GitCompare, XCircle } from "lucide-react";
 import type { CSSProperties, FormEvent } from "react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { ApiRequestError, createTask, getModels, getRepos, getTasks, requestMessage } from "../api";
 import { Lanes } from "../components/Lanes";
@@ -44,20 +44,30 @@ function Composer({ prompt, setPrompt }: { prompt: string; setPrompt: (prompt: s
   const firstRepo = repos.data?.items[0];
   const [repo, setRepo] = useState(params.get("repo") ?? "");
   const [branch, setBranch] = useState("");
-  const [selected, setSelected] = useState<string[]>([]);
+  const [selected, setSelected] = useState<string[] | null>(null);
+  const submission = useRef<{ fingerprint: string; key: string } | null>(null);
   const effectiveRepo = repo || firstRepo?.fullName || "";
   const effectiveBranch =
     branch || repos.data?.items.find((item) => item.fullName === effectiveRepo)?.defaultBranch || "";
   const defaultModel = models.data?.items.find((model) => model.isDefault) ?? models.data?.items[0];
-  const effectiveModels = selected.length ? selected : defaultModel ? [defaultModel.id] : [];
+  const effectiveModels = selected ?? (defaultModel ? [defaultModel.id] : []);
+  const requestedRepo = params.get("repo");
+  useEffect(() => {
+    if (!requestedRepo || requestedRepo === repo) return;
+    const match = repos.data?.items.find((item) => item.fullName === requestedRepo);
+    if (!match) return;
+    setRepo(match.fullName);
+    setBranch(match.defaultBranch);
+  }, [requestedRepo, repo, repos.data]);
 
   const start = useMutation({
     mutationFn: () =>
       createTask(
         { repo: effectiveRepo, baseBranch: effectiveBranch, prompt: prompt.trim(), models: effectiveModels },
-        crypto.randomUUID(),
+        submission.current?.key ?? crypto.randomUUID(),
       ),
     onSuccess: ({ taskId }) => {
+      submission.current = null;
       void queryClient.invalidateQueries({ queryKey: ["tasks"] });
       void queryClient.invalidateQueries({ queryKey: ["shell-tasks"] });
       void navigate(`/tasks/${taskId}`);
@@ -163,6 +173,8 @@ function stateLabel(task: TaskView) {
   if (task.runs.some((run) => !isTerminal(run.status))) return "running";
   if (task.runs.every((run) => run.prUrl)) return `${task.runs.length} PRs`;
   if (task.runs.some((run) => run.prUrl)) return "compare";
+  if (task.runs.every((run) => run.status === "CANCELLED")) return "cancelled";
+  if (task.runs.some((run) => run.status === "SUCCEEDED")) return "no PR";
   return "failed";
 }
 

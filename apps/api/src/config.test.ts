@@ -54,3 +54,9 @@ it("parses the model allowlist and rejects unknown catalog ids at startup", () =
   ).toEqual(["qwen/qwen4-35b-a3b", "openai/gpt-oss-120b"]);
   expect(() => loadApiEnv({ ...env, AGENT_MODELS: "unknown/model" })).toThrow(/unknown AGENT_MODELS id/);
 });
+
+it("preserves a single configured model outside the catalog when AGENT_MODELS is unset", () => {
+  const env = loadApiEnv({ ...requiredEnv, NODE_ENV: "development", AGENT_MODEL: "anthropic/claude-future" });
+  expect(env.agentModels).toHaveLength(1);
+  expect(env.agentModels[0]).toMatchObject({ id: "anthropic/claude-future" });
+});

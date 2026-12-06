@@ -11,7 +11,8 @@ export function ModelsPage() {
         <div className="eyebrow">Model catalog</div>
         <h1>Choose your agents</h1>
         <p className="text-muted">
-          Catalog entries enabled by this deployment, with OpenRouter token prices.
+          Catalog entries enabled by this deployment. Prices are OpenRouter reference rates; provider routing
+          can make cache costs estimates.
         </p>
       </header>
       {models.isPending && (

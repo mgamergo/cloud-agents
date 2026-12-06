@@ -81,7 +81,8 @@ export function Lanes({
         const model = modelById(models, run.model);
         const runStart = Date.parse(run.startedAt ?? run.createdAt);
         const runEnd = run.finishedAt ? Date.parse(run.finishedAt) : isTerminal(status) ? runStart : now;
-        const width = Math.max(1, Math.min(100, ((runEnd - start) / span) * 100));
+        const left = Math.max(0, Math.min(100, ((runStart - start) / span) * 100));
+        const width = Math.max(1, Math.min(100 - left, ((runEnd - runStart) / span) * 100));
         const activity = classifyToolActivity(eventsByRun[run.id] ?? []);
         const latest = activity.at(-1);
         const done = isTerminal(status);
@@ -97,7 +98,7 @@ export function Lanes({
             </div>
             <div>
               <div className="track">
-                <span className="done" style={{ width: `${width}%` }} />
+                <span className="done" style={{ left: `${left}%`, width: `${width}%` }} />
                 {activity.map((tick) => (
                   <i
                     key={`${run.id}-${tick.seq}`}
@@ -107,11 +108,11 @@ export function Lanes({
                   />
                 ))}
                 {done ? (
-                  <span className={`flag ${run.prUrl ? "ok" : "bad"}`} style={{ left: `${width}%` }}>
+                  <span className={`flag ${run.prUrl ? "ok" : "bad"}`} style={{ left: `${left + width}%` }}>
                     {run.prUrl ? `PR #${pr ?? "—"}` : "Failed"}
                   </span>
                 ) : (
-                  <span className="now" style={{ left: `${width}%` }} />
+                  <span className="now" style={{ left: `${left + width}%` }} />
                 )}
               </div>
               <div className="doing">
@@ -119,7 +120,9 @@ export function Lanes({
                   ? `Opened draft PR #${pr ?? "—"}`
                   : latest
                     ? latest.label
-                    : (run.errorMessage ?? "Waiting for work")}
+                    : done
+                      ? (run.errorMessage ?? `Finished ${status.toLowerCase().replaceAll("_", " ")}`)
+                      : "Waiting for work"}
               </div>
             </div>
             <div className="stat">
@@ -128,7 +131,15 @@ export function Lanes({
               <b>{formatCost(run.costUsd)}</b> spent
             </div>
             <span className={`pill ${run.prUrl ? "ok" : done ? "bad" : "working"}`}>
-              {run.prUrl ? "PR ready" : done ? "No PR" : "Working"}
+              {run.prUrl
+                ? "PR ready"
+                : done
+                  ? status === "CANCELLED"
+                    ? "Cancelled"
+                    : status === "SUCCEEDED"
+                      ? "No PR"
+                      : "Failed"
+                  : "Working"}
             </span>
           </div>
         );

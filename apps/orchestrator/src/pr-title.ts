@@ -2,7 +2,12 @@
 export function derivePullRequestTitle(prompt: string): string {
   const firstLine = prompt
     .split(/\r?\n/)
-    .map((line) => line.replace(/\s+/g, " ").trim())
+    .map((line) =>
+      line
+        .replace(/\s+/g, " ")
+        .trim()
+        .replace(/[.\s]+$/, ""),
+    )
     .find(Boolean);
   if (!firstLine) return "Apply agent changes";
   if (firstLine.length <= 100) return firstLine.replace(/[.\s]+$/, "");

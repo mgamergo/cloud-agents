@@ -44,7 +44,10 @@ it("renders running and finished lanes differently", () => {
     <Lanes
       runs={[
         run("RUNNING", "b32a32c9-53fc-43d7-b742-33f98bb91c33", null),
-        run("SUCCEEDED", "c32a32c9-53fc-43d7-b742-33f98bb91c33", "2026-11-28T08:01:00.000Z"),
+        {
+          ...run("SUCCEEDED", "c32a32c9-53fc-43d7-b742-33f98bb91c33", "2026-11-28T08:01:00.000Z"),
+          startedAt: "2026-11-28T08:00:30.000Z",
+        },
       ]}
       models={[model]}
       now={Date.parse("2026-11-28T08:02:00.000Z")}
@@ -54,4 +57,6 @@ it("renders running and finished lanes differently", () => {
   expect(html).toContain("PR #7");
   expect(html).toContain("Tests pass");
   expect(html).toContain("Tests fail");
+  expect(html).toMatch(/class="done" style="left:0%;width:/);
+  expect(html).toContain('class="done" style="left:25%;width:25%');
 });

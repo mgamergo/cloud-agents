@@ -3,6 +3,7 @@ import { isTerminal } from "@ca/contracts";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, ExternalLink } from "lucide-react";
 import type { CSSProperties } from "react";
+import { useEffect, useRef } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { getModels, getTask, requestMessage, retryRun } from "../api";
 import { LaneLegend, Lanes } from "../components/Lanes";
@@ -23,8 +24,9 @@ function successful(run: RunView) {
 
 function testState(events: RunEvent[] | undefined) {
   const kinds = classifyToolActivity(events ?? []).map((item) => item.kind);
-  if (kinds.includes("tests-fail")) return "failed";
-  if (kinds.includes("tests-pass")) return "passed";
+  const latest = [...kinds].reverse().find((kind) => kind === "tests-pass" || kind === "tests-fail");
+  if (latest === "tests-fail") return "failed";
+  if (latest === "tests-pass") return "passed";
   return "not run";
 }
 
@@ -65,7 +67,8 @@ function ResultCard({
       <div className="result-title">
         <b>{model?.label ?? run.model ?? "Default model"}</b>
         <span className="badge">
-          {fastest ? "Fastest" : cheapest ? "Cheapest" : run.status.toLowerCase().replaceAll("_", " ")}
+          {[fastest ? "Fastest" : null, cheapest ? "Cheapest" : null].filter(Boolean).join(" · ") ||
+            run.status.toLowerCase().replaceAll("_", " ")}
         </span>
       </div>
       <p className="text-muted break-anywhere">
@@ -126,6 +129,17 @@ export function TaskPage() {
   });
   const models = useQuery({ queryKey: ["models"], queryFn: ({ signal }) => getModels(signal) });
   const stream = useTaskStream(taskId, task.data !== undefined);
+  const seenStatuses = useRef(new Set<string>());
+  useEffect(() => {
+    const current = task.data?.runs ?? [];
+    for (const [runId, status] of Object.entries(stream.statuses)) {
+      const key = `${runId}:${status}`;
+      if (seenStatuses.current.has(key)) continue;
+      seenStatuses.current.add(key);
+      const cached = current.find((run) => run.id === runId);
+      if (!cached || (isTerminal(status) && !cached.finishedAt)) void task.refetch();
+    }
+  }, [stream.statuses, task]);
   const runs = task.data?.runs ?? [];
   const successes = runs.filter(successful);
   const fastestId = successes.toSorted((a, b) => (duration(a) ?? Infinity) - (duration(b) ?? Infinity))[0]

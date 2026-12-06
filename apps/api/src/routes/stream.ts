@@ -282,6 +282,7 @@ export function registerStreamRoutes(
     const channel = openChannel(reply, request, release);
     const expiry = setTimeout(channel.close, Math.max(0, expiresAt - Date.now())).unref();
     const subscriptions = new Map<string, ReturnType<RunTailer["watch"]>>();
+    const pumping = new Set<string>();
     const latest = new Map<string, number>();
     channel.onClose(() => {
       clearTimeout(expiry);
@@ -309,12 +310,16 @@ export function registerStreamRoutes(
       if (!channel.closed) await sub.flush(sendEvent, channel.waitForDrain, history);
     }
 
-    for (const run of task.runs) {
-      void pump(run.id).catch((err: unknown) => {
-        if (!channel.closed) request.log.warn({ err, runId: run.id, taskId }, "task stream pump failed");
+    function ensurePump(runId: string): void {
+      if (pumping.has(runId) || channel.closed) return;
+      pumping.add(runId);
+      void pump(runId).catch((err: unknown) => {
+        if (!channel.closed) request.log.warn({ err, runId, taskId }, "task stream pump failed");
         channel.close();
       });
     }
+
+    for (const run of task.runs) ensurePump(run.id);
 
     await watchStatuses({
       channel,
@@ -329,7 +334,9 @@ export function registerStreamRoutes(
       },
       read: (runId) => currentStatus(ownerId, runId),
       send: (change) => {
-        if (change.taskId === taskId) channel.send(SSE_EVENTS.status, change);
+        if (change.taskId !== taskId) return;
+        ensurePump(change.runId);
+        channel.send(SSE_EVENTS.status, change);
       },
       fail(err) {
         if (!channel.closed) request.log.warn({ err, taskId }, "task stream status failed");

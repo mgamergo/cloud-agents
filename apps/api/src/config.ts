@@ -1,4 +1,11 @@
-import { AgentModel, BranchName, modelCatalogEntry, parseModelAllowlist, RepoFullName } from "@ca/contracts";
+import {
+  AgentModel,
+  BranchName,
+  DEFAULT_AGENT_MODEL,
+  modelCatalogEntry,
+  parseModelAllowlist,
+  RepoFullName,
+} from "@ca/contracts";
 import { checkDevLogin, envs, loadEnv } from "@ca/server-kit";
 import { z } from "zod";
 import { DEFAULT_SSE_PER_OWNER, DEFAULT_WRITES_PER_MINUTE } from "./limits.ts";
@@ -77,8 +84,12 @@ export function loadApiEnv(source: NodeJS.ProcessEnv = process.env) {
   }
   const agentModels = agentModelIds.map((id) => {
     const model = modelCatalogEntry(id);
-    if (!model) throw new Error(`invalid environment:\n  AGENT_MODELS: unknown model ${id}`);
-    return model;
+    if (model) return model;
+    // Backwards-compatible single-model deployments may configure a newer Claude before it enters
+    // the built-in catalog. Explicit AGENT_MODELS entries were already rejected above.
+    const fallback = modelCatalogEntry(DEFAULT_AGENT_MODEL);
+    if (!fallback) throw new Error("default model is missing from the model catalog");
+    return { ...fallback, id, label: id, blurb: "Configured deployment model" };
   });
   return { ...env, COOKIE_SECURE: cookieSecure, oidc, agentModels };
 }

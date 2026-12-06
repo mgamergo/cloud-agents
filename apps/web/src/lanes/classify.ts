@@ -7,7 +7,7 @@ export type ToolActivity = { kind: ActivityKind; at: number; label: string; seq:
 const bashInput = z.object({ command: z.string() });
 const editorInput = z.object({ command: z.string(), path: z.string() });
 const testCommand =
-  /(?:^|\s)(?:npm|pnpm|bun|yarn)(?:\s+[^\n]*)?(?:test|check)|(?:^|\s)(?:vitest|jest|pytest)(?:\s|$)|\bgo test\b|\bcargo test\b/i;
+  /^\s*(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test\b|(?:npx\s+|pnpm\s+exec\s+|bunx\s+)?(?:vitest|jest)\b|pytest\b|go\s+test\b|cargo\s+test\b)/i;
 
 function exitCode(output: string, isError: boolean, explicit?: number | null): number | null {
   if (explicit !== undefined) return explicit;

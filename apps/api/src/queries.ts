@@ -25,8 +25,14 @@ import { type TaskRow, toTaskDetailView, toTaskView } from "./views.ts";
 const TASK_COLUMNS = `t.id AS "taskViewId", t.repo_full_name AS repo, t.base_branch AS "baseBranch",
   t.prompt, t.created_at AS "taskCreatedAt"`;
 
-type CreateTaskArgs = CreateTaskBody & { ownerId: string; installationId: number; idempotencyKey: string };
+type CreateTaskArgs = CreateTaskBody & {
+  ownerId: string;
+  installationId: number;
+  idempotencyKey: string;
+  defaultModel: string;
+};
 type MutationResult<T> = ({ kind: "ok" } & T) | { kind: "not_found" } | { kind: "conflict"; message: string };
+class RetryConflict extends Error {}
 
 type PersistedEvent = Extract<RunEvent, { ephemeral: false }>;
 type EventRow = {
@@ -67,7 +73,7 @@ export async function createTask(
     if (!rows[0]) {
       const { rows: existing } = await tx.query<{ taskId: string; runId: string }>(
         `SELECT t.id AS "taskId", r.id AS "runId"
-           FROM tasks t JOIN runs r ON r.task_id = t.id AND r.attempt = 1
+           FROM tasks t JOIN runs r ON r.task_id = t.id AND r.created_with_task
           WHERE t.owner_id = $1 AND t.idempotency_key = $2
           ORDER BY r.id`,
         [ownerId, idempotencyKey],
@@ -79,13 +85,13 @@ export async function createTask(
       return { taskId: existing[0].taskId, runId, runIds, replay: true };
     }
 
-    const models: (string | null)[] = args.models ?? [null];
+    const models: string[] = args.models ?? [args.defaultModel];
     const runIds: string[] = [];
     for (const model of models) {
       const runId = uuidv7();
       const inserted = await tx.query(
-        `INSERT INTO runs (id, task_id, model)
-         SELECT $1, t.id, $4 FROM tasks t WHERE t.id = $2 AND t.owner_id = $3`,
+        `INSERT INTO runs (id, task_id, model, created_with_task)
+         SELECT $1, t.id, $4, true FROM tasks t WHERE t.id = $2 AND t.owner_id = $3`,
         [runId, taskId, ownerId, model],
       );
       if (inserted.rowCount !== 1) throw new Error("new task is missing its owner");
@@ -201,35 +207,40 @@ export async function retryTask(
   taskId: string,
   enableDevLogin: boolean,
 ): Promise<MutationResult<RetryResult> | { kind: "repo_not_allowed" }> {
-  return withTx(pool, async (tx) => {
-    const { rows } = await tx.query<LatestRunRow>(
-      `SELECT r.attempt, r.status, r.max_turns AS "maxTurns", r.token_budget AS "tokenBudget", r.model,
-              t.repo_full_name AS repo, t.installation_id::text AS "installationId"
-         FROM runs r JOIN tasks t ON t.id = r.task_id
-        WHERE t.owner_id = $1 AND t.id = $2 ORDER BY r.attempt FOR UPDATE OF r`,
-      [ownerId, taskId],
-    );
-    if (!rows[0]) return { kind: "not_found" };
-    if (
-      !hasDevRepoAccess(ownerId, enableDevLogin) &&
-      !(await hasRepoGrant(tx, { ownerId, ...rows[0] }, true))
-    ) {
-      return { kind: "repo_not_allowed" };
-    }
-    const latest = latestByModel(rows);
-    const active = latest.find((run) => !isTerminal(run.status));
-    if (active) return { kind: "conflict", message: `the latest attempt is still ${active.status}` };
+  try {
+    return await withTx(pool, async (tx) => {
+      const { rows } = await tx.query<LatestRunRow>(
+        `SELECT r.attempt, r.status, r.max_turns AS "maxTurns", r.token_budget AS "tokenBudget", r.model,
+                t.repo_full_name AS repo, t.installation_id::text AS "installationId"
+           FROM runs r JOIN tasks t ON t.id = r.task_id
+          WHERE t.owner_id = $1 AND t.id = $2 ORDER BY r.attempt FOR UPDATE OF r`,
+        [ownerId, taskId],
+      );
+      if (!rows[0]) return { kind: "not_found" };
+      if (
+        !hasDevRepoAccess(ownerId, enableDevLogin) &&
+        !(await hasRepoGrant(tx, { ownerId, ...rows[0] }, true))
+      ) {
+        return { kind: "repo_not_allowed" };
+      }
+      const latest = latestByModel(rows);
+      const active = latest.find((run) => !isTerminal(run.status));
+      if (active) return { kind: "conflict", message: `the latest attempt is still ${active.status}` };
 
-    const runIds: string[] = [];
-    for (const run of latest) {
-      const inserted = await insertRetry(tx, { taskId, ownerId, latest: run });
-      if (!inserted) return { kind: "conflict", message: "another retry already queued the next attempt" };
-      runIds.push(inserted);
-    }
-    const runId = runIds[0];
-    if (!runId) return { kind: "not_found" };
-    return { kind: "ok", runId, runIds };
-  });
+      const runIds: string[] = [];
+      for (const run of latest) {
+        const inserted = await insertRetry(tx, { taskId, ownerId, latest: run });
+        if (!inserted) throw new RetryConflict("another retry already queued the next attempt");
+        runIds.push(inserted);
+      }
+      const runId = runIds[0];
+      if (!runId) return { kind: "not_found" };
+      return { kind: "ok", runId, runIds };
+    });
+  } catch (err) {
+    if (err instanceof RetryConflict) return { kind: "conflict", message: err.message };
+    throw err;
+  }
 }
 
 /** Queues the next attempt of one run, keeping that run's model. */
@@ -284,6 +295,9 @@ export async function addTaskRun(
     if (!first) return { kind: "not_found" };
     if (rows.some((run) => run.model === model)) {
       return { kind: "conflict", message: "this task already uses that model" };
+    }
+    if (new Set(rows.map((run) => run.model ?? "")).size >= 4) {
+      return { kind: "conflict", message: "a task can use at most four models" };
     }
     if (
       !hasDevRepoAccess(ownerId, enableDevLogin) &&

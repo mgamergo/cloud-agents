@@ -31,3 +31,15 @@ it("limits picker selection to four and toggles entries", () => {
   expect(toggleModelSelection(["a"], "a")).toEqual([]);
   expect(toggleModelSelection(["a", "b", "c", "d"], "e")).toEqual(["a", "b", "c", "d"]);
 });
+
+it("does not treat typecheck or echoed test text as a test invocation", () => {
+  const events = [
+    event(1, "tool.call", "a", { command: "npm run typecheck" }),
+    event(2, "tool.result", "a", { exitCode: 0 }),
+    event(3, "tool.call", "b", { command: "echo bun run test" }),
+    event(4, "tool.result", "b", { exitCode: 0 }),
+    event(5, "tool.call", "c", { command: "bun run test" }),
+    event(6, "tool.result", "c", { exitCode: 0 }),
+  ];
+  expect(classifyToolActivity(events).map((item) => item.kind)).toEqual(["shell", "shell", "tests-pass"]);
+});

@@ -53,7 +53,7 @@ function TryAnotherModel({ taskId, used }: { taskId: string; used: (string | nul
     mutationFn: () => addTaskRun(taskId, choice),
     onSuccess: ({ runId }) => void navigate(`/runs/${runId}`),
   });
-  if (!available.length) return null;
+  if (!available.length || used.length >= 4) return null;
   return (
     <span className="inline-flex items-center gap-2">
       <select
@@ -124,7 +124,9 @@ function RunDetail({ runId }: { runId: string }) {
   const canCancel = status === "QUEUED" || status === "PROVISIONING" || status === "RUNNING";
   const terminal = status !== undefined && isTerminal(status);
   const usage = stream.usage === initialState.usage ? run : stream.usage;
-  const cost = stream.usage === initialState.usage ? run?.costUsd : costUsd(stream.usage, run?.model);
+  const defaultModelId = models.data?.items.find((entry) => entry.isDefault)?.id;
+  const cost =
+    stream.usage === initialState.usage ? run?.costUsd : costUsd(stream.usage, run?.model, defaultModelId);
   const model = modelById(models.data?.items, run?.model);
 
   return (

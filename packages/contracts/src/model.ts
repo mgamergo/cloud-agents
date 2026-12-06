@@ -39,7 +39,10 @@ function entry(
 
 /** Models the control plane knows how to present and price. OpenRouter prices were captured in USD. */
 export const MODEL_CATALOG = [
-  entry("qwen/qwen4-35b-a3b", "Qwen4 35B", "Fast mixture-of-experts coder", "#7C5CFF", 0.06, 0.36),
+  entry("qwen/qwen4-35b-a3b", "Qwen4 35B", "Fast mixture-of-experts coder", "#7C5CFF", 0.06, 0.36, {
+    cacheReadPerMTok: 0.003,
+    cacheWritePerMTok: 0,
+  }),
   entry(
     "deepseek/deepseek-v4.1-flash",
     "DeepSeek V4.1 Flash",
@@ -47,9 +50,16 @@ export const MODEL_CATALOG = [
     "#2F7BFF",
     0.05,
     0.48,
+    { cacheReadPerMTok: 0.018, cacheWritePerMTok: 0 },
   ),
-  entry("google/gemma-4-26b-a4b-it", "Gemma 4 26B", "Google open model", "#F2A516", 0.068, 0.225),
-  entry("z-ai/glm-5.3-flash", "GLM 5.3 Flash", "1M context", "#12B886", 0.15, 0.5),
+  entry("google/gemma-4-26b-a4b-it", "Gemma 4 26B", "Google open model", "#F2A516", 0.068, 0.225, {
+    cacheReadPerMTok: 0.0375,
+    cacheWritePerMTok: 0,
+  }),
+  entry("z-ai/glm-5.3-flash", "GLM 5.3 Flash", "1M context", "#12B886", 0.15, 0.5, {
+    cacheReadPerMTok: 0.03,
+    cacheWritePerMTok: 0,
+  }),
   entry(
     "mistralai/mistral-small-2603",
     "Mistral Small",
@@ -57,6 +67,7 @@ export const MODEL_CATALOG = [
     "#FF6B3D",
     0.15,
     0.6,
+    { cacheReadPerMTok: 0.015, cacheWritePerMTok: 0 },
   ),
   entry("openai/gpt-oss-120b", "gpt-oss 120B", "OpenAI open-weight model", "#475467", 0.09, 0.36),
   entry(
@@ -85,13 +96,14 @@ export function parseModelAllowlist(
   value: string | undefined,
   fallbackModel = DEFAULT_AGENT_MODEL,
 ): string[] {
-  const ids = (value === undefined || value.trim() === "" ? fallbackModel : value)
-    .split(",")
-    .map((id) => id.trim());
+  const explicit = value !== undefined && value.trim() !== "";
+  const ids = (explicit ? value : fallbackModel).split(",").map((id) => id.trim());
   if (ids.some((id) => id.length === 0)) throw new Error("AGENT_MODELS contains an empty model id");
-  const unknown = ids.filter((id) => !catalogById.has(id));
-  if (unknown.length)
-    throw new Error(`unknown AGENT_MODELS id${unknown.length === 1 ? "" : "s"}: ${unknown.join(", ")}`);
+  if (explicit) {
+    const unknown = ids.filter((id) => !catalogById.has(id));
+    if (unknown.length)
+      throw new Error(`unknown AGENT_MODELS id${unknown.length === 1 ? "" : "s"}: ${unknown.join(", ")}`);
+  }
   return [...new Set(ids)];
 }
 

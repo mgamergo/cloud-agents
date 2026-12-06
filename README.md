@@ -114,9 +114,12 @@ time, so already-running sandboxes keep the model they started with.
 
 The control plane can start one task on up to four models. `AGENT_MODELS` is a comma-separated allowlist
 of catalog ids from `packages/contracts/src/model.ts`; when unset, the API offers only `AGENT_MODEL`.
-Unknown ids fail API startup rather than being advertised with unknown pricing. `GET /v1/models` returns
-the authenticated catalog for the picker, and `GET /v1/config` exposes whether development login is enabled
-before a session exists.
+Unknown ids in an explicit `AGENT_MODELS` fail API startup rather than being advertised with unknown pricing.
+When `AGENT_MODELS` is unset, a configured single `AGENT_MODEL` outside the catalog remains accepted for
+backwards-compatible deployments and inherits conservative reference pricing. `GET /v1/models` returns the
+authenticated catalog for the picker, and `GET /v1/config` exposes whether development login is enabled before
+a session exists. OpenRouter cache prices are provider-routing reference rates, so non-Claude costs including
+cache usage are estimates.
 
 Fan-out runs share one task and are independent queue rows, branches and draft PRs. A run stores its model
 in `runs.model`; legacy rows can be null, which means the deployment default. `POST /v1/tasks` accepts
