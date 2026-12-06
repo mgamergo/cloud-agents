@@ -1,4 +1,10 @@
-import { costUsd, DEFAULT_AGENT_MODEL, type RunView, type TaskDetailView, type TaskView } from "@ca/contracts";
+import {
+  costUsd,
+  DEFAULT_AGENT_MODEL,
+  type RunView,
+  type TaskDetailView,
+  type TaskView,
+} from "@ca/contracts";
 import type { RunRow } from "@ca/db";
 
 /** Task columns shared by the list and detail views. */

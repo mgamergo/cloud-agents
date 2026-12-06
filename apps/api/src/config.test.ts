@@ -43,3 +43,14 @@ it("requires complete OIDC settings and defaults to RS256 and a secure cookie in
   );
   expect(() => loadApiEnv({ ...requiredEnv, ...oidc, OIDC_ALGORITHM: "HS256" })).toThrow(/OIDC_ALGORITHM/);
 });
+
+it("parses the model allowlist and rejects unknown catalog ids at startup", () => {
+  const env = { ...requiredEnv, NODE_ENV: "development", AGENT_MODEL: "qwen/qwen4-35b-a3b" };
+  expect(loadApiEnv(env).agentModels.map(({ id }) => id)).toEqual(["qwen/qwen4-35b-a3b"]);
+  expect(
+    loadApiEnv({ ...env, AGENT_MODELS: "qwen/qwen4-35b-a3b,openai/gpt-oss-120b" }).agentModels.map(
+      ({ id }) => id,
+    ),
+  ).toEqual(["qwen/qwen4-35b-a3b", "openai/gpt-oss-120b"]);
+  expect(() => loadApiEnv({ ...env, AGENT_MODELS: "unknown/model" })).toThrow(/unknown AGENT_MODELS id/);
+});

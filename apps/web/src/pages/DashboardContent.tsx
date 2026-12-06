@@ -1,78 +1,212 @@
-import type { Me, RunStatus, TaskView } from "@ca/contracts";
+import type { CatalogModel, TaskView } from "@ca/contracts";
 import { isTerminal } from "@ca/contracts";
-import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import type { ComponentProps } from "react";
-import { useEffect, useState } from "react";
-import { Link, useNavigate, useOutletContext } from "react-router";
-import { getTasks, logout, requestMessage } from "../api";
-import { formatCost, formatDuration, relativeTime } from "../format";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowRight, GitCompare, XCircle } from "lucide-react";
+import type { CSSProperties, FormEvent } from "react";
+import { useMemo, useState } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router";
+import { ApiRequestError, createTask, getModels, getRepos, getTasks, requestMessage } from "../api";
+import { Lanes } from "../components/Lanes";
+import { ModelPicker } from "../components/ModelPicker";
+import { formatCost, relativeTime } from "../format";
+import { modelById } from "../lanes/model";
 import { useDashboardStream } from "../stream/useDashboardStream";
-import { Button } from "../ui/Button";
+import { useTaskStream } from "../stream/useTaskStream";
 import { Empty } from "../ui/Empty";
-import { StatusPill } from "../ui/StatusPill";
-import { NewTaskSheet } from "./NewTaskSheet";
 
-const filters = ["All", "Active", "Succeeded", "Failed", "Cancelled"] as const;
-type Filter = (typeof filters)[number];
+export { endSession } from "../components/AppShell";
 
-function matches(filter: Filter, status: RunStatus) {
-  switch (filter) {
-    case "All":
-      return true;
-    case "Active":
-      return !isTerminal(status);
-    case "Succeeded":
-      return status === "SUCCEEDED";
-    case "Failed":
-      return status === "FAILED" || status === "TIMED_OUT";
-    case "Cancelled":
-      return status === "CANCELLED";
-  }
+const suggestions = [
+  "Find a small bug and fix it",
+  "Add a missing test around an edge case",
+  "Improve error messages without changing behavior",
+  "Refactor duplicated logic into a helper",
+];
+
+function firstLine(prompt: string) {
+  return prompt.split(/\r?\n/, 1)[0];
 }
 
-function TaskRow({ task, now }: { task: TaskView; now: number }) {
-  const run = task.latestRun;
-  const started = run.startedAt;
-  const end = run.finishedAt ? Date.parse(run.finishedAt) : isTerminal(run.status) ? null : now;
-  const duration = started && end !== null ? end - Date.parse(started) : null;
-  const firstLine = task.prompt.split(/\r?\n/, 1)[0];
+function auraHues(selected: string[], models: CatalogModel[] | undefined) {
+  const hues = selected.map((id) => models?.find((model) => model.id === id)?.hue).filter(Boolean);
+  return {
+    "--glow-a": hues[0] ?? "#7c5cff",
+    "--glow-b": hues[1] ?? hues[0] ?? "#12b886",
+  } as CSSProperties;
+}
+
+function Composer({ prompt, setPrompt }: { prompt: string; setPrompt: (prompt: string) => void }) {
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const [params] = useSearchParams();
+  const repos = useQuery({ queryKey: ["repos"], queryFn: ({ signal }) => getRepos(signal) });
+  const models = useQuery({ queryKey: ["models"], queryFn: ({ signal }) => getModels(signal) });
+  const firstRepo = repos.data?.items[0];
+  const [repo, setRepo] = useState(params.get("repo") ?? "");
+  const [branch, setBranch] = useState("");
+  const [selected, setSelected] = useState<string[]>([]);
+  const effectiveRepo = repo || firstRepo?.fullName || "";
+  const effectiveBranch =
+    branch || repos.data?.items.find((item) => item.fullName === effectiveRepo)?.defaultBranch || "";
+  const defaultModel = models.data?.items.find((model) => model.isDefault) ?? models.data?.items[0];
+  const effectiveModels = selected.length ? selected : defaultModel ? [defaultModel.id] : [];
+
+  const start = useMutation({
+    mutationFn: () =>
+      createTask(
+        { repo: effectiveRepo, baseBranch: effectiveBranch, prompt: prompt.trim(), models: effectiveModels },
+        crypto.randomUUID(),
+      ),
+    onSuccess: ({ taskId }) => {
+      void queryClient.invalidateQueries({ queryKey: ["tasks"] });
+      void queryClient.invalidateQueries({ queryKey: ["shell-tasks"] });
+      void navigate(`/tasks/${taskId}`);
+    },
+    onError: (error) => {
+      if (!(error instanceof ApiRequestError) || error.status === 408 || error.status >= 500) return;
+    },
+  });
+
+  function submit(event?: FormEvent) {
+    event?.preventDefault();
+    if (!start.isPending && prompt.trim() && effectiveRepo && effectiveBranch && effectiveModels.length)
+      start.mutate();
+  }
+
+  const ready = Boolean(prompt.trim() && effectiveRepo && effectiveBranch && effectiveModels.length);
   return (
-    <li>
-      <Link to={`/tasks/${task.id}`} className="task-row">
-        <StatusPill status={run.status} />
-        <span className="task-copy">
-          <span className="task-repo">{task.repo}</span>
-          <span className="task-prompt">{firstLine}</span>
-        </span>
-        <span className="task-metrics">
-          <time dateTime={task.createdAt} title={new Date(task.createdAt).toLocaleString()}>
-            {relativeTime(task.createdAt)}
-          </time>
-          <span>{duration === null ? "—" : formatDuration(duration)}</span>
-          <span>{formatCost(run.costUsd)}</span>
-        </span>
-      </Link>
-    </li>
+    <form className="composer" style={auraHues(effectiveModels, models.data?.items)} onSubmit={submit}>
+      <div className="composer-inner">
+        <textarea
+          aria-label="Task prompt"
+          placeholder="Describe the change you want the agents to make…"
+          value={prompt}
+          maxLength={20_000}
+          onChange={(event) => setPrompt(event.target.value)}
+          onKeyDown={(event) => {
+            if ((event.metaKey || event.ctrlKey) && event.key === "Enter") submit();
+          }}
+        />
+        <div className="composer-controls">
+          <label className="control">
+            <span>Repository</span>
+            <select
+              value={effectiveRepo}
+              disabled={repos.isPending || repos.isError || start.isPending}
+              onChange={(event) => {
+                setRepo(event.target.value);
+                setBranch(
+                  repos.data?.items.find((item) => item.fullName === event.target.value)?.defaultBranch ?? "",
+                );
+              }}
+            >
+              {!firstRepo && <option value="">No repositories</option>}
+              {repos.data?.items.map((item) => (
+                <option key={item.fullName} value={item.fullName}>
+                  {item.fullName}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="control">
+            <span>Branch</span>
+            <input
+              value={effectiveBranch}
+              maxLength={200}
+              onChange={(event) => setBranch(event.target.value)}
+              disabled={start.isPending}
+            />
+          </label>
+          <ModelPicker
+            models={models.data?.items ?? []}
+            selected={effectiveModels}
+            onChange={setSelected}
+            disabled={models.isPending || start.isPending}
+          />
+          <div className="launch">
+            <button className="btn primary" type="submit" disabled={!ready || start.isPending}>
+              {start.isPending
+                ? "Starting…"
+                : `Start ${effectiveModels.length || 1} agent${effectiveModels.length === 1 ? "" : "s"}`}{" "}
+              <ArrowRight size={15} />
+            </button>
+            <small>⌘/Ctrl + Enter</small>
+          </div>
+        </div>
+      </div>
+      {(repos.isError || models.isError || start.isError) && (
+        <p role="alert">
+          {requestMessage(repos.error ?? models.error ?? start.error, "Could not start agents.")}
+        </p>
+      )}
+    </form>
   );
 }
 
-export async function endSession(
-  signOutIdentity: (() => Promise<void>) | undefined,
-  logoutApi: () => Promise<void>,
-): Promise<void> {
-  // Clear the identity provider first: if it fails, the app session must remain usable for a retry.
-  await signOutIdentity?.();
-  await logoutApi();
+function LiveTaskLanes({ task }: { task: TaskView }) {
+  const models = useQuery({ queryKey: ["models"], queryFn: ({ signal }) => getModels(signal) });
+  const stream = useTaskStream(
+    task.id,
+    task.runs.some((run) => !isTerminal(run.status)),
+  );
+  return (
+    <Lanes
+      runs={task.runs}
+      models={models.data?.items ?? []}
+      eventsByRun={stream.eventsByRun}
+      statuses={stream.statuses}
+    />
+  );
 }
 
-export function DashboardContent({ signOutIdentity }: { signOutIdentity?: () => Promise<void> }) {
-  const me = useOutletContext<Me>();
-  const queryClient = useQueryClient();
-  const navigate = useNavigate();
-  const [filter, setFilter] = useState<Filter>("All");
-  const [sheetOpen, setSheetOpen] = useState(false);
-  const [draft, setDraft] = useState<ComponentProps<typeof NewTaskSheet>["draft"]>(null);
-  const [now, setNow] = useState(Date.now);
+function stateLabel(task: TaskView) {
+  if (task.runs.some((run) => !isTerminal(run.status))) return "running";
+  if (task.runs.every((run) => run.prUrl)) return `${task.runs.length} PRs`;
+  if (task.runs.some((run) => run.prUrl)) return "compare";
+  return "failed";
+}
+
+function RecentRow({ task }: { task: TaskView }) {
+  const models = useQuery({ queryKey: ["models"], queryFn: ({ signal }) => getModels(signal) });
+  const state = stateLabel(task);
+  return (
+    <Link className="recent-row" to={`/tasks/${task.id}`}>
+      <div>
+        <div className="recent-title">
+          <span className="dots" role="img" aria-label="Models used">
+            {task.models.map((id) => {
+              const model = modelById(models.data?.items, id);
+              return (
+                <i
+                  className="dot"
+                  title={model?.label ?? id ?? "Default"}
+                  style={{ "--c": model?.hue ?? "#475467" } as CSSProperties}
+                  key={id ?? "default"}
+                />
+              );
+            })}
+          </span>
+          <span>{firstLine(task.prompt)}</span>
+        </div>
+        <div className="recent-meta">
+          {task.repo} · {relativeTime(task.createdAt)} ·{" "}
+          {formatCost(task.runs.reduce((sum, run) => sum + run.costUsd, 0))}
+        </div>
+      </div>
+      <div className="recent-actions">
+        {state === "compare" || state.endsWith("PRs") ? (
+          <GitCompare size={15} aria-hidden="true" />
+        ) : state === "failed" ? (
+          <XCircle size={15} aria-hidden="true" />
+        ) : null}
+        <div>{state}</div>
+      </div>
+    </Link>
+  );
+}
+
+export function DashboardContent() {
+  const [prompt, setPrompt] = useState("");
   const tasks = useInfiniteQuery({
     queryKey: ["tasks"],
     initialPageParam: null,
@@ -81,128 +215,91 @@ export function DashboardContent({ signOutIdentity }: { signOutIdentity?: () => 
     getNextPageParam: (page) => page.nextCursor,
   });
   useDashboardStream(tasks.data !== undefined);
-
-  const signOut = useMutation({
-    mutationFn: () => endSession(signOutIdentity, logout),
-    onSuccess: async () => {
-      await navigate("/login", { replace: true });
-      queryClient.clear();
-    },
-  });
-
-  function openSheet() {
-    if (!draft) setDraft({ key: crypto.randomUUID(), repo: "", baseBranch: "", prompt: "" });
-    setSheetOpen(true);
-  }
-
-  const loadedTasks = tasks.data?.pages.flatMap((page) => page.items) ?? [];
-  const visibleTasks = loadedTasks.filter((task) => matches(filter, task.latestRun.status));
-  const ticking = visibleTasks.some((task) => !isTerminal(task.latestRun.status));
-  useEffect(() => {
-    if (!ticking) return;
-    setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [ticking]);
-
-  const newTask = (
-    <Button variant="primary" onClick={openSheet}>
-      New task
-    </Button>
-  );
+  const items = useMemo(() => tasks.data?.pages.flatMap((page) => page.items) ?? [], [tasks.data]);
+  const active = items.filter((task) => task.runs.some((run) => !isTerminal(run.status)));
 
   return (
-    <>
-      <header className="top-bar">
-        <div className="top-bar-inner">
-          <span className="product-name">Cloud Agents</span>
-          <div className="flex min-w-0 items-center gap-3">
-            <span className="truncate text-sm text-muted" title={me.name}>
-              {me.name}
-            </span>
-            <Button size="sm" variant="ghost" onClick={() => signOut.mutate()} loading={signOut.isPending}>
-              Sign out
-            </Button>
-          </div>
-        </div>
-      </header>
-      <main className="page">
-        {signOut.isError && (
-          <p role="alert">{requestMessage(signOut.error, "Could not sign out. Try again.")}</p>
-        )}
-        <div className="page-heading">
-          <h1>Tasks</h1>
-          {newTask}
-        </div>
-        <fieldset className="filters">
-          <legend className="sr-only">Filter tasks by status</legend>
-          {filters.map((option) => (
+    <div className="home">
+      <section className="hero">
+        <div className="eyebrow">Parallel coding agents</div>
+        <h1>One task. Four answers.</h1>
+        <p>
+          Fan a change out to cheap frontier models, watch each lane live, and compare the pull requests they
+          open.
+        </p>
+        <Composer prompt={prompt} setPrompt={setPrompt} />
+        <fieldset className="chips">
+          <legend className="sr-only">Prompt suggestions</legend>
+          {suggestions.map((suggestion) => (
             <button
-              key={option}
+              key={suggestion}
               type="button"
-              aria-pressed={filter === option}
-              onClick={() => setFilter(option)}
+              className="chip"
+              onClick={() => setPrompt((value) => (value.trim() ? `${value}\n${suggestion}` : suggestion))}
             >
-              {option}
+              {suggestion}
             </button>
           ))}
         </fieldset>
+      </section>
+
+      {active.length > 0 && (
+        <section className="section" aria-labelledby="running-title">
+          <div className="section-head">
+            <div>
+              <h2 id="running-title">Running now</h2>
+              <p>
+                {active.length} task{active.length === 1 ? "" : "s"} in flight
+              </p>
+            </div>
+          </div>
+          {active.slice(0, 3).map((task) => (
+            <div key={task.id}>
+              <Link className="text-link" to={`/tasks/${task.id}`}>
+                {firstLine(task.prompt)}
+              </Link>
+              <LiveTaskLanes task={task} />
+            </div>
+          ))}
+        </section>
+      )}
+
+      <section className="section" id="tasks" aria-labelledby="recent-title">
+        <div className="section-head">
+          <div>
+            <h2 id="recent-title">Recent tasks</h2>
+            <p>Results, failures and comparisons</p>
+          </div>
+        </div>
         {tasks.isPending && (
           <Empty>
             <span role="status">Loading tasks…</span>
           </Empty>
         )}
         {tasks.isError && (
-          <Empty
-            action={
-              <Button
-                onClick={() => void (tasks.isFetchNextPageError ? tasks.fetchNextPage() : tasks.refetch())}
-              >
-                Try again
-              </Button>
-            }
-          >
+          <Empty>
             <span role="alert">{requestMessage(tasks.error, "Could not load tasks.")}</span>
           </Empty>
         )}
-        {tasks.data && loadedTasks.length === 0 && (
-          <Empty action={newTask}>No tasks yet. Start one to see the agent work here.</Empty>
-        )}
-        {loadedTasks.length > 0 && visibleTasks.length === 0 && (
-          <Empty>No loaded tasks match this filter.</Empty>
-        )}
-        {visibleTasks.length > 0 && (
-          <ul className="panel task-list" aria-label="Tasks">
-            {visibleTasks.map((task) => (
-              <TaskRow task={task} now={now} key={task.id} />
+        {tasks.data && items.length === 0 && <Empty>No tasks yet. Start one above.</Empty>}
+        {items.length > 0 && (
+          <div className="panel recent-list">
+            {items.map((task) => (
+              <RecentRow key={task.id} task={task} />
             ))}
-          </ul>
+          </div>
         )}
-        {tasks.hasNextPage && !tasks.isFetchNextPageError && (
-          <Button
-            className="self-start"
-            onClick={() => {
-              if (queryClient.isFetching({ queryKey: ["tasks"], exact: true }) === 0) {
-                void tasks.fetchNextPage({ cancelRefetch: false });
-              }
-            }}
-            loading={tasks.isFetchingNextPage}
+        {tasks.hasNextPage && (
+          <button
+            type="button"
+            className="btn"
+            onClick={() => void tasks.fetchNextPage()}
             disabled={tasks.isFetching}
           >
-            {tasks.isFetchingNextPage ? "Loading more…" : "Load more"}
-          </Button>
+            {tasks.isFetchingNextPage ? "Loading…" : "Load more"}
+          </button>
         )}
-      </main>
-      <NewTaskSheet
-        open={sheetOpen}
-        draft={draft}
-        onChange={setDraft}
-        onClose={() => setSheetOpen(false)}
-        onSuccess={() => {
-          setSheetOpen(false);
-          setDraft(null);
-        }}
-      />
-    </>
+      </section>
+    </div>
   );
 }

@@ -104,11 +104,25 @@ RUN_TOKEN_SECRET=<a new secret of at least 32 characters>
 
 The adapter omits Anthropic's Claude-only server-side fallback for a non-Claude model ID. Usage responses
 that omit counts or report them as null are metered as zero. Token counts come from the model response,
-but `costUsd` still uses the default Claude price table in `packages/contracts/src/cost.ts`; treat it as
-an estimate until per-model pricing is configured.
+and costs use that model's catalog price table in `packages/contracts/src/model.ts`.
 
 Run `bun run stack:up` after changing these values. `AGENT_MODEL` is passed to each sandbox at creation
 time, so already-running sandboxes keep the model they started with.
+
+
+### Parallel model fan-out
+
+The control plane can start one task on up to four models. `AGENT_MODELS` is a comma-separated allowlist
+of catalog ids from `packages/contracts/src/model.ts`; when unset, the API offers only `AGENT_MODEL`.
+Unknown ids fail API startup rather than being advertised with unknown pricing. `GET /v1/models` returns
+the authenticated catalog for the picker, and `GET /v1/config` exposes whether development login is enabled
+before a session exists.
+
+Fan-out runs share one task and are independent queue rows, branches and draft PRs. A run stores its model
+in `runs.model`; legacy rows can be null, which means the deployment default. `POST /v1/tasks` accepts
+`models` and returns `runIds` as well as the legacy first `runId`. `POST /v1/tasks/:id/runs` adds a different
+model to a task, while `POST /v1/runs/:id/retry` retries one run in its own model lineage. Task lanes use
+`GET /v1/tasks/:id/stream`, one SSE connection multiplexing all of that task's run events and statuses.
 
 ### GitHub App
 
@@ -177,8 +191,8 @@ inline-style sources required by Clerk, plus the Google Fonts hosts already used
 
 After component sign-in, the app fetches a token for `VITE_CLERK_JWT_TEMPLATE` and posts it to
 `POST /v1/auth/oidc`. Signing out of the control plane also signs out of Clerk when Clerk is enabled.
-Dev login remains on the page and remains controlled by the API's `ENABLE_DEV_LOGIN` setting; set it to
-`false` for an OIDC-only deployment. For HTTPS deployments also use `NODE_ENV=production` and
+The login page reads `GET /v1/config` and shows development sign-in only when the API enables it; set
+`ENABLE_DEV_LOGIN=false` for an OIDC-only deployment. For HTTPS deployments also use `NODE_ENV=production` and
 `COOKIE_SECURE=true`.
 
 Repository access is deny-by-default for OIDC users: each owner needs an explicit grant for a repository

@@ -85,6 +85,8 @@ services:
       OIDC_AUTHORIZED_PARTY: ${OIDC_AUTHORIZED_PARTY:-}
       API_WRITES_PER_MINUTE: ${API_WRITES_PER_MINUTE:-60}
       API_SSE_PER_OWNER: ${API_SSE_PER_OWNER:-8}
+      AGENT_MODEL: ${AGENT_MODEL:-claude-opus-5-5}
+      AGENT_MODELS: ${AGENT_MODELS:-}
     depends_on: &app-deps
       migrate: { condition: service_completed_successfully }
       redis: { condition: service_healthy }

@@ -8,5 +8,20 @@ export function ClerkAppProvider({
   publishableKey: string;
   children: ReactNode;
 }) {
-  return <ClerkProvider publishableKey={publishableKey}>{children}</ClerkProvider>;
+  return (
+    <ClerkProvider
+      publishableKey={publishableKey}
+      telemetry={false}
+      appearance={{
+        variables: {
+          colorPrimary: "#4B3BFF",
+          colorBackground: "transparent",
+          fontFamily: "Geist, sans-serif",
+          borderRadius: "14px",
+        },
+      }}
+    >
+      {children}
+    </ClerkProvider>
+  );
 }

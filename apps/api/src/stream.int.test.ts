@@ -1,5 +1,13 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { ApiError, CreateTaskResult, type RunEvent, SSE_EVENTS, StatusChange, TaskList } from "@ca/contracts";
+import {
+  ApiError,
+  CreateTaskResult,
+  MODEL_CATALOG,
+  type RunEvent,
+  SSE_EVENTS,
+  StatusChange,
+  TaskList,
+} from "@ca/contracts";
 import { PostgresListener, transition } from "@ca/db";
 import { startTestDb, type TestDb } from "@ca/db/testing";
 import {
@@ -50,7 +58,15 @@ beforeAll(async () => {
     blobs: new MemoryBlobStore(),
     log,
     // The fan-out test opens 12 streams for one owner; the per-owner cap is covered in oidc.int.test.ts.
-    config: { sessionSecret, cookieSecure: false, enableDevLogin: true, devRepos: [repo], ssePerOwner: 16 },
+    config: {
+      sessionSecret,
+      cookieSecure: false,
+      enableDevLogin: true,
+      agentModel: "claude-opus-5-5",
+      agentModels: MODEL_CATALOG.filter(({ id }) => id === "claude-opus-5-5" || id === "qwen/qwen4-35b-a3b"),
+      devRepos: [repo],
+      ssePerOwner: 16,
+    },
   });
   baseUrl = await app.listen({ port: 0, host: "127.0.0.1" });
 });

@@ -55,7 +55,18 @@ export function ClerkLogin({ jwtTemplate, onLoggedIn }: ClerkLoginProps) {
           )}
         </div>
       ) : (
-        <SignIn routing="hash" fallbackRedirectUrl="/login" signUpFallbackRedirectUrl="/login" />
+        <SignIn
+          routing="hash"
+          fallbackRedirectUrl="/login"
+          signUpFallbackRedirectUrl="/login"
+          appearance={{
+            variables: {
+              colorPrimary: "#4B3BFF",
+              fontFamily: "Geist, sans-serif",
+              borderRadius: "14px",
+            },
+          }}
+        />
       )}
     </section>
   );

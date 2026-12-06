@@ -3,6 +3,7 @@ import {
   CancelResult,
   CreateTaskResult,
   Me,
+  MODEL_CATALOG,
   RepoList,
   RetryResult,
   RunEvent,
@@ -40,7 +41,16 @@ beforeAll(async () => {
     tailerRedis: createRedis(cache.url, "api-tailer"),
     blobs,
     log,
-    config: { sessionSecret: "s".repeat(40), cookieSecure: false, enableDevLogin: true, devRepos: [repo] },
+    config: {
+      sessionSecret: "s".repeat(40),
+      cookieSecure: false,
+      enableDevLogin: true,
+      agentModel: "claude-opus-5-5",
+      agentModels: MODEL_CATALOG.filter(({ id }) =>
+        ["claude-opus-5-5", "qwen/qwen4-35b-a3b", "deepseek/deepseek-v4.1-flash"].includes(id),
+      ),
+      devRepos: [repo],
+    },
   });
 });
 
@@ -67,7 +77,7 @@ async function login(name: string): Promise<string> {
   return cookie;
 }
 
-function postTask(cookie: string, key: string | null, payload = taskBody) {
+function postTask(cookie: string, key: string | null, payload: object = taskBody) {
   return app.inject({
     method: "POST",
     url: "/v1/tasks",
@@ -134,6 +144,93 @@ it("creating a task is idempotent per key", async () => {
   expect(another.runId).not.toBe(task.runId);
   expectError(await postTask(cookie, null), 400, "invalid_request");
   expectError(await postTask(cookie, "garbage"), 400, "invalid_request");
+});
+
+it("fans one task out to distinct allowed models atomically and validates the allowlist", async () => {
+  const cookie = await login("Fanout");
+  const payload = {
+    ...taskBody,
+    models: ["qwen/qwen4-35b-a3b", "deepseek/deepseek-v4.1-flash"],
+  };
+  const response = await postTask(cookie, uuidv7(), payload);
+  expect(response.statusCode).toBe(201);
+  const created = CreateTaskResult.parse(response.json());
+  expect(created.runIds).toHaveLength(2);
+  expect(created.runId).toBe(created.runIds[0]);
+
+  const detail = await app.inject({ url: `/v1/tasks/${created.taskId}`, headers: { cookie } });
+  expect(detail.statusCode).toBe(200);
+  const task = TaskDetailView.parse(detail.json());
+  expect(task.models).toEqual(payload.models);
+  expect(task.runs.map((run) => [run.model, run.attempt])).toEqual([
+    ["qwen/qwen4-35b-a3b", 1],
+    ["deepseek/deepseek-v4.1-flash", 1],
+  ]);
+
+  const list = await app.inject({ url: "/v1/tasks", headers: { cookie } });
+  expect(TaskList.parse(list.json()).items.find(({ id }) => id === created.taskId)?.models).toEqual(
+    payload.models,
+  );
+
+  expect(
+    expectError(
+      await postTask(cookie, uuidv7(), { ...payload, models: ["qwen/qwen4-35b-a3b", "openai/gpt-oss-120b"] }),
+      400,
+      "invalid_request",
+    ),
+  ).toContain("not enabled");
+  expectError(
+    await postTask(cookie, uuidv7(), { ...payload, models: Array(5).fill("qwen/qwen4-35b-a3b") }),
+    400,
+    "invalid_request",
+  );
+
+  const models = await app.inject({ url: "/v1/models", headers: { cookie } });
+  expect(models.statusCode).toBe(200);
+  expect(models.json().items.map((item: { id: string }) => item.id)).toEqual([
+    "qwen/qwen4-35b-a3b",
+    "deepseek/deepseek-v4.1-flash",
+    "claude-opus-5-5",
+  ]);
+});
+
+it("adds another model run and retries one run in its own model lineage", async () => {
+  const cookie = await login("Lineage");
+  const created = await createTask(cookie);
+  const headers = { cookie };
+  const added = await app.inject({
+    method: "POST",
+    url: `/v1/tasks/${created.taskId}/runs`,
+    headers,
+    payload: { model: "qwen/qwen4-35b-a3b" },
+  });
+  expect(added.statusCode).toBe(201);
+  const addedRun = RetryResult.parse(added.json()).runId;
+
+  expectError(
+    await app.inject({
+      method: "POST",
+      url: `/v1/tasks/${created.taskId}/runs`,
+      headers,
+      payload: { model: "qwen/qwen4-35b-a3b" },
+    }),
+    409,
+    "conflict",
+  );
+  expectError(
+    await app.inject({ method: "POST", url: `/v1/runs/${addedRun}/retry`, headers }),
+    409,
+    "conflict",
+  );
+
+  await transition(db.pool, { runId: addedRun, to: "FAILED" });
+  const retry = await app.inject({ method: "POST", url: `/v1/runs/${addedRun}/retry`, headers });
+  expect(retry.statusCode).toBe(201);
+  const retryRun = RetryResult.parse(retry.json()).runId;
+  const detail = await app.inject({ url: `/v1/tasks/${created.taskId}`, headers });
+  const runs = TaskDetailView.parse(detail.json()).runs;
+  expect(runs.find(({ id }) => id === retryRun)).toMatchObject({ attempt: 2, model: "qwen/qwen4-35b-a3b" });
+  expect(runs.find(({ id }) => id === created.runId)).toMatchObject({ attempt: 1, model: null });
 });
 
 it("rejects repos that are not configured", async () => {

@@ -77,8 +77,7 @@ export const getMe = (signal?: AbortSignal) => apiFetch("/v1/me", Me, { signal }
 export const meQuery = { queryKey: ["me"], queryFn: ({ signal }: { signal: AbortSignal }) => getMe(signal) };
 export const getRepos = (signal?: AbortSignal) => apiFetch("/v1/repos", RepoList, { signal });
 export const getModels = (signal?: AbortSignal) => apiFetch("/v1/models", ModelList, { signal });
-export const getPublicConfig = (signal?: AbortSignal) =>
-  apiFetch("/v1/config", PublicConfig, { signal });
+export const getPublicConfig = (signal?: AbortSignal) => apiFetch("/v1/config", PublicConfig, { signal });
 
 export function createTask(body: CreateTaskBody, idempotencyKey: string) {
   return apiFetch("/v1/tasks", CreateTaskResult, {
@@ -113,5 +112,4 @@ export const getDiff = (id: string, signal?: AbortSignal) =>
 export const openRunStream = (id: string, after?: number) =>
   new EventSource(`${runPath(id)}/stream${after === undefined ? "" : `?after=${after}`}`);
 export const openDashboardStream = () => new EventSource("/v1/stream/runs");
-export const openTaskStream = (id: string) =>
-  new EventSource(`/v1/tasks/${encodeURIComponent(id)}/stream`);
+export const openTaskStream = (id: string) => new EventSource(`/v1/tasks/${encodeURIComponent(id)}/stream`);

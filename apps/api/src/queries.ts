@@ -181,7 +181,15 @@ async function insertRetry(
     `INSERT INTO runs (id, task_id, attempt, max_turns, token_budget, model)
      SELECT $1, t.id, $3 + 1, $4, $5, $6 FROM tasks t WHERE t.id = $2 AND t.owner_id = $7
      ON CONFLICT DO NOTHING RETURNING id`,
-    [runId, args.taskId, args.latest.attempt, args.latest.maxTurns, args.latest.tokenBudget, args.latest.model, args.ownerId],
+    [
+      runId,
+      args.taskId,
+      args.latest.attempt,
+      args.latest.maxTurns,
+      args.latest.tokenBudget,
+      args.latest.model,
+      args.ownerId,
+    ],
   );
   return rows[0]?.id ?? null;
 }

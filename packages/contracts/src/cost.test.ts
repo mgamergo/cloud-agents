@@ -9,5 +9,10 @@ it("prices catalog models independently", () => {
 });
 
 it("meters Claude cache reads and writes", () => {
-  expect(costUsd({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 1_000_000, cacheWriteTokens: 1_000_000 }, "claude-opus-5-5")).toBe(5.2);
+  expect(
+    costUsd(
+      { inputTokens: 0, outputTokens: 0, cacheReadTokens: 1_000_000, cacheWriteTokens: 1_000_000 },
+      "claude-opus-5-5",
+    ),
+  ).toBe(5.2);
 });

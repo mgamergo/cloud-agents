@@ -268,7 +268,6 @@ export function registerStreamRoutes(
     }
   });
 
-
   // One browser connection multiplexes every run of a fan-out task. Four per-run streams would spend
   // half of the default per-owner SSE budget on a single task page.
   app.get("/v1/tasks/:id/stream", async (request, reply) => {
@@ -324,7 +323,10 @@ export function registerStreamRoutes(
         bus.onOwner(ownerId, (change) => {
           if (change.taskId === taskId) listener(change);
         }),
-      snapshot: async () => task.runs.map((run) => ({ runId: run.id, taskId, status: run.status })),
+      snapshot: async () => {
+        const fresh = await getTask(pool, ownerId, taskId);
+        return fresh?.runs.map((run) => ({ runId: run.id, taskId, status: run.status })) ?? [];
+      },
       read: (runId) => currentStatus(ownerId, runId),
       send: (change) => {
         if (change.taskId === taskId) channel.send(SSE_EVENTS.status, change);

@@ -1,0 +1,139 @@
+import type { CatalogModel, RunEvent, RunView } from "@ca/contracts";
+import { isTerminal } from "@ca/contracts";
+import type { CSSProperties } from "react";
+import { formatCost, formatDuration } from "../format";
+import { classifyToolActivity } from "../lanes/classify";
+import { modelById } from "../lanes/model";
+
+function prNumber(url: string | null): string | null {
+  return /\/pull\/(\d+)/.exec(url ?? "")?.[1] ?? null;
+}
+
+export function LaneLegend() {
+  return (
+    <ul className="legend" aria-label="Lane legend">
+      <li>
+        <i className="tick read" />
+        Read
+      </li>
+      <li>
+        <i className="tick shell" />
+        Shell
+      </li>
+      <li>
+        <i className="tick edit" />
+        Edit
+      </li>
+      <li>
+        <i className="tick tests-pass" />
+        Tests pass
+      </li>
+      <li>
+        <i className="tick tests-fail" />
+        Tests fail
+      </li>
+    </ul>
+  );
+}
+
+export function Lanes({
+  runs,
+  models,
+  eventsByRun = {},
+  statuses = {},
+  now = Date.now(),
+}: {
+  runs: RunView[];
+  models: CatalogModel[];
+  eventsByRun?: Record<string, RunEvent[]>;
+  statuses?: Record<string, RunView["status"]>;
+  now?: number;
+}) {
+  if (runs.length === 0) return null;
+  const start = Math.min(...runs.map((run) => Date.parse(run.startedAt ?? run.createdAt)));
+  const end = Math.max(
+    ...runs.map((run) =>
+      run.finishedAt
+        ? Date.parse(run.finishedAt)
+        : statuses[run.id] || !isTerminal(run.status)
+          ? now
+          : Date.parse(run.createdAt),
+    ),
+    start + 1,
+  );
+  const span = Math.max(1, end - start);
+  const ticks = [0, 0.25, 0.5, 0.75, 1];
+
+  return (
+    <div className="lanes">
+      <div className="axis" aria-hidden="true">
+        <span />
+        <div>
+          {ticks.map((tick) => (
+            <span key={tick}>{formatDuration(span * tick)}</span>
+          ))}
+        </div>
+        <span />
+        <span />
+      </div>
+      {runs.map((run) => {
+        const status = statuses[run.id] ?? run.status;
+        const model = modelById(models, run.model);
+        const runStart = Date.parse(run.startedAt ?? run.createdAt);
+        const runEnd = run.finishedAt ? Date.parse(run.finishedAt) : isTerminal(status) ? runStart : now;
+        const width = Math.max(1, Math.min(100, ((runEnd - start) / span) * 100));
+        const activity = classifyToolActivity(eventsByRun[run.id] ?? []);
+        const latest = activity.at(-1);
+        const done = isTerminal(status);
+        const pr = prNumber(run.prUrl);
+        return (
+          <div className="lane" style={{ "--c": model?.hue ?? "#475467" } as CSSProperties} key={run.id}>
+            <div className="who">
+              <span className="dot" />
+              <div>
+                {model?.label ?? run.model ?? "Default model"}
+                <small>{done ? `${run.attempt} attempt${run.attempt === 1 ? "" : "s"}` : "Working"}</small>
+              </div>
+            </div>
+            <div>
+              <div className="track">
+                <span className="done" style={{ width: `${width}%` }} />
+                {activity.map((tick) => (
+                  <i
+                    key={`${run.id}-${tick.seq}`}
+                    className={`tick ${tick.kind}`}
+                    title={tick.label}
+                    style={{ left: `${Math.max(0, Math.min(100, ((tick.at - start) / span) * 100))}%` }}
+                  />
+                ))}
+                {done ? (
+                  <span className={`flag ${run.prUrl ? "ok" : "bad"}`} style={{ left: `${width}%` }}>
+                    {run.prUrl ? `PR #${pr ?? "—"}` : "Failed"}
+                  </span>
+                ) : (
+                  <span className="now" style={{ left: `${width}%` }} />
+                )}
+              </div>
+              <div className="doing">
+                {run.prUrl
+                  ? `Opened draft PR #${pr ?? "—"}`
+                  : latest
+                    ? latest.label
+                    : (run.errorMessage ?? "Waiting for work")}
+              </div>
+            </div>
+            <div className="stat">
+              <b>{formatDuration(Math.max(0, runEnd - runStart))}</b>
+              <br />
+              <b>{formatCost(run.costUsd)}</b> spent
+            </div>
+            <span className={`pill ${run.prUrl ? "ok" : done ? "bad" : "working"}`}>
+              {run.prUrl ? "PR ready" : done ? "No PR" : "Working"}
+            </span>
+          </div>
+        );
+      })}
+      <LaneLegend />
+    </div>
+  );
+}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { AgentModel, DEFAULT_AGENT_MODEL, isClaudeModel, parseModelAllowlist } from "./model.ts";
 import { CreateTaskBody } from "./api.ts";
+import { AgentModel, DEFAULT_AGENT_MODEL, isClaudeModel, parseModelAllowlist } from "./model.ts";
 
 describe("AgentModel", () => {
   it("defaults to the Claude model and trims configured model IDs", () => {

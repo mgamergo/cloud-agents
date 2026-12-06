@@ -1,4 +1,11 @@
-import { CreateTaskBody, DEFAULT_AGENT_MODEL, modelCatalogEntry, type ModelList, type RepoList, type RetryResult } from "@ca/contracts";
+import {
+  CreateTaskBody,
+  DEFAULT_AGENT_MODEL,
+  type ModelList,
+  modelCatalogEntry,
+  type RepoList,
+  type RetryResult,
+} from "@ca/contracts";
 import { hasDevRepoAccess, listRepoGrants } from "@ca/db";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";

@@ -123,7 +123,10 @@ export async function runTool(ctx: ToolContext, call: ToolCall): Promise<ToolOut
   };
 }
 
-async function dispatch(ctx: ToolContext, call: ToolCall): Promise<{ output: string; exitCode?: number | null }> {
+async function dispatch(
+  ctx: ToolContext,
+  call: ToolCall,
+): Promise<{ output: string; exitCode?: number | null }> {
   if (call.name === "bash") {
     const input = parse(BashInput, call.input);
     if ("restart" in input) {
