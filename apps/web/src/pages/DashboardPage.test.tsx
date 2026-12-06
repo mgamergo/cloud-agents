@@ -45,14 +45,23 @@ it("disables Load more while a dashboard refresh is in flight", async () => {
 
 it("clears the identity provider before the app session, so a failure can be retried", async () => {
   const calls: string[] = [];
-  const identity = async () => {
-    calls.push("identity");
-  };
   const api = async () => {
     calls.push("api");
   };
 
-  await endSession(identity, api);
+  let releaseIdentity: () => void = () => {};
+  const waitingIdentity = () =>
+    new Promise<void>((resolve) => {
+      releaseIdentity = resolve;
+    });
+  const pending = endSession(async () => {
+    calls.push("identity");
+    await waitingIdentity();
+  }, api);
+  await Promise.resolve();
+  expect(calls).toEqual(["identity"]);
+  releaseIdentity();
+  await pending;
   expect(calls).toEqual(["identity", "api"]);
 
   calls.length = 0;
