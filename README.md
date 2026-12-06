@@ -5,6 +5,20 @@ and a task, and the agent works from a fresh clone. The React control plane stre
 messages, tool calls, and run status live. When the run produces a change that passes policy checks,
 the orchestrator publishes it as a draft pull request.
 
+## Screenshots
+
+Start a task from the home page, and choose one model or several to run side by side:
+
+![Home page with the task composer and recent tasks](docs/screenshots/home.png)
+
+Each model works in its own sandbox. The task page shows every agent's progress live and compares the results:
+
+![Task page comparing three models on the same task](docs/screenshots/task.png)
+
+The models available on this deployment, with their prices:
+
+![Models page listing the available models and prices](docs/screenshots/models.png)
+
 ## Architecture
 
 ```text
