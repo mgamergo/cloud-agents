@@ -23,6 +23,7 @@ export async function loadRunWithSpec(q: Queryable, runId: string): Promise<RunW
     repo,
     baseBranch,
     prompt,
+    model: run.model,
     maxTurns: run.maxTurns,
     deadlineAt: (run.deadlineAt ?? new Date(Date.now() + 60 * 60_000)).toISOString(),
   };

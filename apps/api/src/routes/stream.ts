@@ -10,7 +10,7 @@ import type { SseChannel } from "../live/sse.ts";
 import { openSse } from "../live/sse.ts";
 import type { StatusBus, StatusListener } from "../live/status-bus.ts";
 import type { RunTailer } from "../live/tailer.ts";
-import { eventsPage, getOwnedRun } from "../queries.ts";
+import { eventsPage, getOwnedRun, getTask } from "../queries.ts";
 
 const RunParams = z.object({ id: z.uuid() });
 const StreamQuery = z.object({ after: z.coerce.number().int().nonnegative().default(0) });
@@ -266,6 +266,74 @@ export function registerStreamRoutes(
     } catch (err) {
       fail(err);
     }
+  });
+
+
+  // One browser connection multiplexes every run of a fan-out task. Four per-run streams would spend
+  // half of the default per-owner SSE budget on a single task page.
+  app.get("/v1/tasks/:id/stream", async (request, reply) => {
+    const { id: ownerId, expiresAt } = authenticatedUser(request);
+    const { id: taskId } = z.object({ id: z.uuid() }).parse(request.params);
+    const task = await getTask(pool, ownerId, taskId);
+    if (!task) return sendError(reply, "not_found", "task not found");
+
+    const release = acquire(ownerId);
+    if (!release)
+      return sendError(reply.header("Retry-After", 3), "rate_limited", "too many open event streams");
+    const channel = openChannel(reply, request, release);
+    const expiry = setTimeout(channel.close, Math.max(0, expiresAt - Date.now())).unref();
+    const subscriptions = new Map<string, ReturnType<RunTailer["watch"]>>();
+    const latest = new Map<string, number>();
+    channel.onClose(() => {
+      clearTimeout(expiry);
+      for (const sub of subscriptions.values()) sub.close();
+    });
+    if (channel.closed) return;
+
+    const sendEvent = (event: RunEvent): void => {
+      if (channel.closed || event.seq <= (latest.get(event.runId) ?? 0)) return;
+      latest.set(event.runId, event.seq);
+      channel.send(SSE_EVENTS.runEvent, event);
+    };
+
+    async function pump(runId: string): Promise<void> {
+      const sub = tailer.watch(runId, 0, () => channel.abort());
+      subscriptions.set(runId, sub);
+      const history: RunEvent[] = [];
+      let after: number | null = 0;
+      while (after !== null && !channel.closed) {
+        const page = await eventsPage(pool, ownerId, runId, after, 500);
+        if (!page) break;
+        history.push(...page.items);
+        after = page.nextAfter;
+      }
+      if (!channel.closed) await sub.flush(sendEvent, channel.waitForDrain, history);
+    }
+
+    for (const run of task.runs) {
+      void pump(run.id).catch((err: unknown) => {
+        if (!channel.closed) request.log.warn({ err, runId: run.id, taskId }, "task stream pump failed");
+        channel.close();
+      });
+    }
+
+    await watchStatuses({
+      channel,
+      bus,
+      subscribe: (listener) =>
+        bus.onOwner(ownerId, (change) => {
+          if (change.taskId === taskId) listener(change);
+        }),
+      snapshot: async () => task.runs.map((run) => ({ runId: run.id, taskId, status: run.status })),
+      read: (runId) => currentStatus(ownerId, runId),
+      send: (change) => {
+        if (change.taskId === taskId) channel.send(SSE_EVENTS.status, change);
+      },
+      fail(err) {
+        if (!channel.closed) request.log.warn({ err, taskId }, "task stream status failed");
+        channel.close();
+      },
+    });
   });
 
   app.get("/v1/stream/runs", async (request, reply) => {

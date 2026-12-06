@@ -13,6 +13,7 @@ import {
   hasDevRepoAccess,
   hasRepoGrant,
   type Pool,
+  type Queryable,
   RUN_COLUMNS,
   type RunRow,
   transition,
@@ -32,7 +33,22 @@ type EventRow = {
   [Type in PersistedEvent["type"]]: Pick<Extract<PersistedEvent, { type: Type }>, "seq" | "type" | "payload">;
 }[PersistedEvent["type"]] & { createdAt: Date };
 
-/** Creates a task and its first attempt atomically, or returns the original pair on replay. */
+function compareRuns(a: RunRow, b: RunRow): number {
+  return a.attempt - b.attempt || a.id.localeCompare(b.id);
+}
+
+function byTask(runs: RunRow[]): Map<string, RunRow[]> {
+  const grouped = new Map<string, RunRow[]>();
+  for (const run of runs) {
+    const list = grouped.get(run.taskId) ?? [];
+    list.push(run);
+    grouped.set(run.taskId, list);
+  }
+  for (const list of grouped.values()) list.sort(compareRuns);
+  return grouped;
+}
+
+/** Creates a task and its first attempt for each selected model atomically, or returns the originals on replay. */
 export async function createTask(
   pool: Pool,
   args: CreateTaskArgs,
@@ -49,51 +65,74 @@ export async function createTask(
       [taskId, ownerId, repo, installationId, baseBranch, prompt, idempotencyKey],
     );
     if (!rows[0]) {
-      const { rows: existing } = await tx.query<Pick<CreateTaskResult, "taskId" | "runId">>(
+      const { rows: existing } = await tx.query<{ taskId: string; runId: string }>(
         `SELECT t.id AS "taskId", r.id AS "runId"
            FROM tasks t JOIN runs r ON r.task_id = t.id AND r.attempt = 1
-          WHERE t.owner_id = $1 AND t.idempotency_key = $2`,
+          WHERE t.owner_id = $1 AND t.idempotency_key = $2
+          ORDER BY r.id`,
         [ownerId, idempotencyKey],
       );
-      const original = existing[0];
-      if (!original) throw new Error("idempotent task is missing its first attempt");
-      return { ...original, replay: true };
+      if (!existing[0]) throw new Error("idempotent task is missing its first attempt");
+      const runIds = existing.map(({ runId }) => runId);
+      const runId = runIds[0];
+      if (!runId) throw new Error("idempotent task is missing its first attempt");
+      return { taskId: existing[0].taskId, runId, runIds, replay: true };
     }
 
-    const runId = uuidv7();
-    const inserted = await tx.query(
-      `INSERT INTO runs (id, task_id)
-       SELECT $1, t.id FROM tasks t WHERE t.id = $2 AND t.owner_id = $3`,
-      [runId, taskId, ownerId],
-    );
-    if (inserted.rowCount !== 1) throw new Error("new task is missing its owner");
-    return { taskId, runId, replay: false };
+    const models: (string | null)[] = args.models ?? [null];
+    const runIds: string[] = [];
+    for (const model of models) {
+      const runId = uuidv7();
+      const inserted = await tx.query(
+        `INSERT INTO runs (id, task_id, model)
+         SELECT $1, t.id, $4 FROM tasks t WHERE t.id = $2 AND t.owner_id = $3`,
+        [runId, taskId, ownerId, model],
+      );
+      if (inserted.rowCount !== 1) throw new Error("new task is missing its owner");
+      runIds.push(runId);
+    }
+    const runId = runIds[0];
+    if (!runId) throw new Error("new task has no runs");
+    return { taskId, runId, runIds, replay: false };
   });
 }
 
-/** Lists an owner's tasks newest first, with one latest attempt per task. */
+/** Lists an owner's tasks newest first, with all runs so parallel tasks can render every lane. */
 export async function listTasks(
   pool: Pool,
   ownerId: string,
   cursor: string | null,
   limit: number,
+  defaultModel?: string,
 ): Promise<TaskList> {
-  const { rows } = await pool.query<TaskRow & RunRow>(
-    `SELECT ${TASK_COLUMNS}, r.*
+  const { rows: tasks } = await pool.query<TaskRow>(
+    `SELECT ${TASK_COLUMNS}
        FROM tasks t
-       CROSS JOIN LATERAL (
-         SELECT ${RUN_COLUMNS} FROM runs r WHERE r.task_id = t.id ORDER BY r.attempt DESC LIMIT 1
-       ) r
       WHERE t.owner_id = $1 AND ($2::uuid IS NULL OR t.id < $2)
       ORDER BY t.id DESC LIMIT $3`,
     [ownerId, cursor, limit + 1],
   );
-  const items = rows.slice(0, limit).map(toTaskView);
-  return { items, nextCursor: rows.length > limit ? (items.at(-1)?.id ?? null) : null };
+  const pageTasks = tasks.slice(0, limit);
+  if (pageTasks.length === 0) return { items: [], nextCursor: null };
+  const { rows: runRows } = await pool.query<RunRow>(
+    `SELECT ${RUN_COLUMNS} FROM runs r WHERE r.task_id = ANY($1::uuid[])`,
+    [pageTasks.map(({ taskViewId }) => taskViewId)],
+  );
+  const grouped = byTask(runRows);
+  const items = pageTasks.map((task) => {
+    const runs = grouped.get(task.taskViewId) ?? [];
+    return toTaskView(task, runs, defaultModel);
+  });
+  return { items, nextCursor: tasks.length > limit ? (items.at(-1)?.id ?? null) : null };
 }
 
 /** Returns an owned task and all its attempts in order. */
-export async function getTask(pool: Pool, ownerId: string, taskId: string): Promise<TaskDetailView | null> {
+export async function getTask(
+  pool: Pool,
+  ownerId: string,
+  taskId: string,
+  defaultModel?: string,
+): Promise<TaskDetailView | null> {
   const { rows: tasks } = await pool.query<TaskRow>(
     `SELECT ${TASK_COLUMNS} FROM tasks t WHERE t.owner_id = $1 AND t.id = $2`,
     [ownerId, taskId],
@@ -102,10 +141,10 @@ export async function getTask(pool: Pool, ownerId: string, taskId: string): Prom
   if (!task) return null;
   const { rows: runs } = await pool.query<RunRow>(
     `SELECT ${RUN_COLUMNS} FROM runs r JOIN tasks t ON t.id = r.task_id
-      WHERE t.owner_id = $1 AND t.id = $2 ORDER BY r.attempt`,
+      WHERE t.owner_id = $1 AND t.id = $2`,
     [ownerId, taskId],
   );
-  return toTaskDetailView(task, runs);
+  return toTaskDetailView(task, runs.sort(compareRuns), defaultModel);
 }
 
 /** Returns a run only when its task belongs to the requester. */
@@ -118,7 +157,36 @@ export async function getOwnedRun(pool: Pool, ownerId: string, runId: string): P
   return rows[0] ?? null;
 }
 
-/** Queues a new attempt only when the latest one has finished. */
+type LatestRunRow = Pick<RunRow, "attempt" | "status" | "maxTurns" | "tokenBudget" | "model"> & {
+  repo: string;
+  installationId: string;
+};
+
+function latestByModel(rows: LatestRunRow[]): LatestRunRow[] {
+  const latest = new Map<string, LatestRunRow>();
+  for (const row of rows) {
+    const key = row.model ?? "";
+    const current = latest.get(key);
+    if (!current || row.attempt > current.attempt) latest.set(key, row);
+  }
+  return [...latest.values()];
+}
+
+async function insertRetry(
+  tx: Queryable,
+  args: { taskId: string; ownerId: string; latest: LatestRunRow },
+): Promise<string | null> {
+  const runId = uuidv7();
+  const { rows } = await tx.query<{ id: string }>(
+    `INSERT INTO runs (id, task_id, attempt, max_turns, token_budget, model)
+     SELECT $1, t.id, $3 + 1, $4, $5, $6 FROM tasks t WHERE t.id = $2 AND t.owner_id = $7
+     ON CONFLICT DO NOTHING RETURNING id`,
+    [runId, args.taskId, args.latest.attempt, args.latest.maxTurns, args.latest.tokenBudget, args.latest.model, args.ownerId],
+  );
+  return rows[0]?.id ?? null;
+}
+
+/** Queues the next attempt for every model lineage only when every latest run has finished. */
 export async function retryTask(
   pool: Pool,
   ownerId: string,
@@ -126,17 +194,50 @@ export async function retryTask(
   enableDevLogin: boolean,
 ): Promise<MutationResult<RetryResult> | { kind: "repo_not_allowed" }> {
   return withTx(pool, async (tx) => {
-    const { rows } = await tx.query<
-      Pick<RunRow, "attempt" | "status" | "maxTurns" | "tokenBudget"> & {
-        repo: string;
-        installationId: string;
-      }
-    >(
-      `SELECT r.attempt, r.status, r.max_turns AS "maxTurns", r.token_budget AS "tokenBudget",
+    const { rows } = await tx.query<LatestRunRow>(
+      `SELECT r.attempt, r.status, r.max_turns AS "maxTurns", r.token_budget AS "tokenBudget", r.model,
               t.repo_full_name AS repo, t.installation_id::text AS "installationId"
          FROM runs r JOIN tasks t ON t.id = r.task_id
-        WHERE t.owner_id = $1 AND t.id = $2 ORDER BY r.attempt DESC LIMIT 1 FOR UPDATE OF r`,
+        WHERE t.owner_id = $1 AND t.id = $2 ORDER BY r.attempt FOR UPDATE OF r`,
       [ownerId, taskId],
+    );
+    if (!rows[0]) return { kind: "not_found" };
+    if (
+      !hasDevRepoAccess(ownerId, enableDevLogin) &&
+      !(await hasRepoGrant(tx, { ownerId, ...rows[0] }, true))
+    ) {
+      return { kind: "repo_not_allowed" };
+    }
+    const latest = latestByModel(rows);
+    const active = latest.find((run) => !isTerminal(run.status));
+    if (active) return { kind: "conflict", message: `the latest attempt is still ${active.status}` };
+
+    const runIds: string[] = [];
+    for (const run of latest) {
+      const inserted = await insertRetry(tx, { taskId, ownerId, latest: run });
+      if (!inserted) return { kind: "conflict", message: "another retry already queued the next attempt" };
+      runIds.push(inserted);
+    }
+    const runId = runIds[0];
+    if (!runId) return { kind: "not_found" };
+    return { kind: "ok", runId, runIds };
+  });
+}
+
+/** Queues the next attempt of one run, keeping that run's model. */
+export async function retryRun(
+  pool: Pool,
+  ownerId: string,
+  runId: string,
+  enableDevLogin: boolean,
+): Promise<MutationResult<RetryResult> | { kind: "repo_not_allowed" }> {
+  return withTx(pool, async (tx) => {
+    const { rows } = await tx.query<LatestRunRow & { taskId: string }>(
+      `SELECT r.task_id AS "taskId", r.attempt, r.status, r.max_turns AS "maxTurns", r.token_budget AS "tokenBudget", r.model,
+              t.repo_full_name AS repo, t.installation_id::text AS "installationId"
+         FROM runs r JOIN tasks t ON t.id = r.task_id
+        WHERE t.owner_id = $1 AND r.id = $2 FOR UPDATE OF r`,
+      [ownerId, runId],
     );
     const latest = rows[0];
     if (!latest) return { kind: "not_found" };
@@ -149,16 +250,46 @@ export async function retryTask(
     if (!isTerminal(latest.status)) {
       return { kind: "conflict", message: `the latest attempt is still ${latest.status}` };
     }
+    const inserted = await insertRetry(tx, { taskId: latest.taskId, ownerId, latest });
+    if (!inserted) return { kind: "conflict", message: "another retry already queued the next attempt" };
+    return { kind: "ok", runId: inserted, runIds: [inserted] };
+  });
+}
 
-    const runId = uuidv7();
-    const { rows: inserted } = await tx.query<{ id: string }>(
-      `INSERT INTO runs (id, task_id, attempt, max_turns, token_budget)
-       SELECT $1, t.id, $3 + 1, $4, $5 FROM tasks t WHERE t.id = $2 AND t.owner_id = $6
-       ON CONFLICT (task_id, attempt) DO NOTHING RETURNING id`,
-      [runId, taskId, latest.attempt, latest.maxTurns, latest.tokenBudget, ownerId],
+/** Adds one run for a model the task has not used yet. Used by “try another model”. */
+export async function addTaskRun(
+  pool: Pool,
+  ownerId: string,
+  taskId: string,
+  model: string,
+  enableDevLogin: boolean,
+): Promise<MutationResult<RetryResult> | { kind: "repo_not_allowed" }> {
+  return withTx(pool, async (tx) => {
+    const { rows } = await tx.query<LatestRunRow>(
+      `SELECT r.attempt, r.status, r.max_turns AS "maxTurns", r.token_budget AS "tokenBudget", r.model,
+              t.repo_full_name AS repo, t.installation_id::text AS "installationId"
+         FROM runs r JOIN tasks t ON t.id = r.task_id
+        WHERE t.owner_id = $1 AND t.id = $2 FOR UPDATE OF r`,
+      [ownerId, taskId],
     );
-    if (!inserted[0]) return { kind: "conflict", message: "another retry already queued the next attempt" };
-    return { kind: "ok", runId };
+    const first = rows[0];
+    if (!first) return { kind: "not_found" };
+    if (rows.some((run) => run.model === model)) {
+      return { kind: "conflict", message: "this task already uses that model" };
+    }
+    if (
+      !hasDevRepoAccess(ownerId, enableDevLogin) &&
+      !(await hasRepoGrant(tx, { ownerId, ...first }, true))
+    ) {
+      return { kind: "repo_not_allowed" };
+    }
+    const inserted = await insertRetry(tx, {
+      taskId,
+      ownerId,
+      latest: { ...first, attempt: 0, model },
+    });
+    if (!inserted) return { kind: "conflict", message: "another run already uses that model" };
+    return { kind: "ok", runId: inserted, runIds: [inserted] };
   });
 }
 

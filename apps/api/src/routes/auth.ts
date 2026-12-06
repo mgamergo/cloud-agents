@@ -1,4 +1,4 @@
-import { DevLoginBody, type Me } from "@ca/contracts";
+import { DevLoginBody, type Me, type PublicConfig } from "@ca/contracts";
 import type { CookieSerializeOptions } from "@fastify/cookie";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import type { ApiConfig } from "../app.ts";
@@ -28,6 +28,8 @@ export function registerAuthRoutes(
       .setCookie(SESSION_COOKIE, token, { ...cookieOptions, maxAge: SESSION_MAX_AGE })
       .send(user);
   }
+
+  app.get("/v1/config", async (): Promise<PublicConfig> => ({ devLoginEnabled: enableDevLogin }));
 
   if (oidc) {
     const verify = oidcVerifier(oidc);

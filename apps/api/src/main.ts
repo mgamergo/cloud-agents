@@ -39,6 +39,8 @@ const app = await buildApp({
     sessionSecret: env.SESSION_SECRET,
     cookieSecure: env.COOKIE_SECURE,
     enableDevLogin: env.ENABLE_DEV_LOGIN,
+    agentModel: env.AGENT_MODEL,
+    agentModels: env.agentModels,
     devRepos: env.DEV_REPOS,
     oidc: env.oidc,
     writesPerMinute: env.API_WRITES_PER_MINUTE,

@@ -6,6 +6,115 @@ export const DEFAULT_AGENT_MODEL = "claude-opus-5-5";
 /** A non-empty model identifier, trimmed before use. */
 export const AgentModel = z.string().trim().min(1).default(DEFAULT_AGENT_MODEL);
 
+export type ModelCatalogEntry = {
+  /** The exact Anthropic-compatible Messages API model id. */
+  id: string;
+  label: string;
+  blurb: string;
+  /** Hex color used as the model's identity across the control plane. */
+  hue: string;
+  /** USD per million input tokens. */
+  inputPerMTok: number;
+  /** USD per million output tokens. */
+  outputPerMTok: number;
+  /** USD per million cached-input read/write tokens. Zero where the provider does not meter them. */
+  cacheReadPerMTok: number;
+  cacheWritePerMTok: number;
+};
+
+function entry(
+  id: string,
+  label: string,
+  blurb: string,
+  hue: string,
+  inputPerMTok: number,
+  outputPerMTok: number,
+  cache: Pick<ModelCatalogEntry, "cacheReadPerMTok" | "cacheWritePerMTok"> = {
+    cacheReadPerMTok: 0,
+    cacheWritePerMTok: 0,
+  },
+): ModelCatalogEntry {
+  return { id, label, blurb, hue, inputPerMTok, outputPerMTok, ...cache };
+}
+
+/** Models the control plane knows how to present and price. OpenRouter prices were captured in USD. */
+export const MODEL_CATALOG = [
+  entry(
+    "qwen/qwen4-35b-a3b",
+    "Qwen4 35B",
+    "Fast mixture-of-experts coder",
+    "#7C5CFF",
+    0.06,
+    0.36,
+  ),
+  entry(
+    "deepseek/deepseek-v4.1-flash",
+    "DeepSeek V4.1 Flash",
+    "1M context, strong at small fixes",
+    "#2F7BFF",
+    0.05,
+    0.48,
+  ),
+  entry(
+    "google/gemma-4-26b-a4b-it",
+    "Gemma 4 26B",
+    "Google open model",
+    "#F2A516",
+    0.068,
+    0.225,
+  ),
+  entry("z-ai/glm-5.3-flash", "GLM 5.3 Flash", "1M context", "#12B886", 0.15, 0.5),
+  entry(
+    "mistralai/mistral-small-2603",
+    "Mistral Small",
+    "Compact and steady with tools",
+    "#FF6B3D",
+    0.15,
+    0.6,
+  ),
+  entry(
+    "openai/gpt-oss-120b",
+    "gpt-oss 120B",
+    "OpenAI open-weight model",
+    "#475467",
+    0.09,
+    0.36,
+  ),
+  entry(
+    DEFAULT_AGENT_MODEL,
+    "Claude Opus 5.5",
+    "Anthropic's strongest coding model",
+    "#D97757",
+    4,
+    20,
+    // Claude prompt caching: cache reads are 0.1x input and 5-minute writes 1.25x input.
+    { cacheReadPerMTok: 0.2, cacheWritePerMTok: 5 },
+  ),
+] as const satisfies readonly ModelCatalogEntry[];
+
+const catalogById = new Map(MODEL_CATALOG.map((model) => [model.id, model]));
+
+export function modelCatalogEntry(id: string): ModelCatalogEntry | undefined {
+  return catalogById.get(id);
+}
+
+/**
+ * Parses AGENT_MODELS. An unset value means only AGENT_MODEL is offered. Entries must be catalog ids;
+ * rejecting unknown ids at startup prevents a deployment from advertising a model with wrong pricing.
+ */
+export function parseModelAllowlist(
+  value: string | undefined,
+  fallbackModel = DEFAULT_AGENT_MODEL,
+): string[] {
+  const ids = (value === undefined || value.trim() === "" ? fallbackModel : value)
+    .split(",")
+    .map((id) => id.trim());
+  if (ids.some((id) => id.length === 0)) throw new Error("AGENT_MODELS contains an empty model id");
+  const unknown = ids.filter((id) => !catalogById.has(id));
+  if (unknown.length) throw new Error(`unknown AGENT_MODELS id${unknown.length === 1 ? "" : "s"}: ${unknown.join(", ")}`);
+  return [...new Set(ids)];
+}
+
 /**
  * Matches Anthropic's direct model IDs (`claude-...`) and proxied IDs whose final provider segment is
  * Claude (`anthropic/claude-...`), without matching unrelated names that merely contain "claude".

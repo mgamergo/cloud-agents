@@ -10,6 +10,8 @@ export const RunSpec = z.object({
   repo: z.string(),
   baseBranch: z.string(),
   prompt: z.string(),
+  /** Catalog model id selected for this run. Null/absent means the sandbox environment default. */
+  model: z.string().min(1).nullable().optional(),
   maxTurns: z.number().int().positive(),
   deadlineAt: z.iso.datetime(),
 });

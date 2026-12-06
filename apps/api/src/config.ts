@@ -1,4 +1,4 @@
-import { BranchName, RepoFullName } from "@ca/contracts";
+import { AgentModel, BranchName, modelCatalogEntry, parseModelAllowlist, RepoFullName } from "@ca/contracts";
 import { checkDevLogin, envs, loadEnv } from "@ca/server-kit";
 import { z } from "zod";
 import { DEFAULT_SSE_PER_OWNER, DEFAULT_WRITES_PER_MINUTE } from "./limits.ts";
@@ -45,6 +45,8 @@ const apiEnv = {
   API_WRITES_PER_MINUTE: envs.int(DEFAULT_WRITES_PER_MINUTE).pipe(z.number().int().positive()),
   API_SSE_PER_OWNER: envs.int(DEFAULT_SSE_PER_OWNER).pipe(z.number().int().positive()),
   DEV_REPOS: devRepos,
+  AGENT_MODEL: AgentModel,
+  AGENT_MODELS: optionalSetting,
   S3_ENDPOINT: z.string().optional(),
   S3_PUBLIC_ENDPOINT: z.string().optional(),
   S3_REGION: z.string().default("us-east-1"),
@@ -67,7 +69,18 @@ export function loadApiEnv(source: NodeJS.ProcessEnv = process.env) {
   if (oidc && production && !cookieSecure) {
     throw new Error("invalid environment:\n  COOKIE_SECURE: must be enabled for OIDC in production");
   }
-  return { ...env, COOKIE_SECURE: cookieSecure, oidc };
+  let agentModelIds: string[];
+  try {
+    agentModelIds = parseModelAllowlist(env.AGENT_MODELS, env.AGENT_MODEL);
+  } catch (err) {
+    throw new Error(`invalid environment:\n  AGENT_MODELS: ${(err as Error).message}`);
+  }
+  const agentModels = agentModelIds.map((id) => {
+    const model = modelCatalogEntry(id);
+    if (!model) throw new Error(`invalid environment:\n  AGENT_MODELS: unknown model ${id}`);
+    return model;
+  });
+  return { ...env, COOKIE_SECURE: cookieSecure, oidc, agentModels };
 }
 
 function oidcConfig(env: ReturnType<typeof readEnv>, production: boolean): OidcConfig | undefined {

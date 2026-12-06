@@ -82,6 +82,7 @@ export type ToolOutcome = {
   preview: string;
   isError: boolean;
   truncated: boolean;
+  exitCode?: number | null;
 };
 
 /**
@@ -91,8 +92,11 @@ export type ToolOutcome = {
 export async function runTool(ctx: ToolContext, call: ToolCall): Promise<ToolOutcome> {
   let raw: string;
   let isError = false;
+  let exitCode: number | null | undefined;
   try {
-    raw = await dispatch(ctx, call);
+    const result = await dispatch(ctx, call);
+    raw = result.output;
+    exitCode = result.exitCode;
   } catch (err) {
     isError = true;
     raw = err instanceof ToolError ? err.message : `tool failed: ${(err as Error).message}`;
@@ -115,24 +119,25 @@ export async function runTool(ctx: ToolContext, call: ToolCall): Promise<ToolOut
     preview: headTail(raw, PREVIEW_LIMIT).text,
     isError,
     truncated: forModel.truncated,
+    ...(exitCode !== undefined ? { exitCode } : {}),
   };
 }
 
-async function dispatch(ctx: ToolContext, call: ToolCall): Promise<string> {
+async function dispatch(ctx: ToolContext, call: ToolCall): Promise<{ output: string; exitCode?: number | null }> {
   if (call.name === "bash") {
     const input = parse(BashInput, call.input);
     if ("restart" in input) {
       ctx.bash.restart();
-      return "bash restarted";
+      return { output: "bash restarted" };
     }
     const r = await ctx.bash.run(input.command, ctx.commandTimeoutMs, ctx.signal);
     if (r.cancelled) throw new ToolError("command cancelled");
     if (r.timedOut) throw new ToolError(r.output);
     const status = r.exitCode === 0 ? "" : `\n[exit code: ${r.exitCode ?? "none"}]`;
-    return `${r.output}${status}` || "(no output)";
+    return { output: `${r.output}${status}` || "(no output)", exitCode: r.exitCode };
   }
   if (call.name === "str_replace_based_edit_tool") {
-    return runEditor(ctx.root, parse(EditorInput, call.input));
+    return { output: await runEditor(ctx.root, parse(EditorInput, call.input)) };
   }
   throw new ToolError(`unknown tool: ${call.name}`);
 }

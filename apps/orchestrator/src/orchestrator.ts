@@ -218,7 +218,7 @@ export class Orchestrator {
           GATEWAY_URL: sandboxEnv.gatewayUrl,
           LLM_BASE_URL: sandboxEnv.llmBaseUrl,
           GIT_BASE_URL: sandboxEnv.gitBaseUrl,
-          AGENT_MODEL: sandboxEnv.agentModel,
+          AGENT_MODEL: run.model ?? sandboxEnv.agentModel,
         },
         labels: { [LABELS.taskId]: run.taskId },
       }));

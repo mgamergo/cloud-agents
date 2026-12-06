@@ -156,7 +156,13 @@ export async function runAgent(spec: RunSpec, deps: AgentDeps): Promise<AgentRes
       emit({
         type: "tool.result",
         ephemeral: false,
-        payload: { toolUseId: call.id, output: r.preview, isError: r.isError, truncated: r.truncated },
+        payload: {
+          toolUseId: call.id,
+          output: r.preview,
+          isError: r.isError,
+          truncated: r.truncated,
+          ...(r.exitCode !== undefined ? { exitCode: r.exitCode } : {}),
+        },
       });
       results.push({ type: "tool_result", tool_use_id: call.id, content: r.forModel, is_error: r.isError });
     }

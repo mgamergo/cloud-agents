@@ -101,7 +101,7 @@ export async function executeRun(opts: RunOptions): Promise<RunOutcome> {
   try {
     ({ summary } = await runAgent(spec, {
       callModel: opts.callModel,
-      model: opts.agentModel ?? DEFAULT_AGENT_MODEL,
+      model: spec.model ?? opts.agentModel ?? DEFAULT_AGENT_MODEL,
       tools: {
         root: opts.workspace,
         bash,
