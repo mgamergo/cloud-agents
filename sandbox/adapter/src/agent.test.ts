@@ -59,8 +59,9 @@ beforeEach(async () => {
   events = [];
 });
 
-const deps = (callModel: ModelCall, signal = new AbortController().signal) => ({
+const deps = (callModel: ModelCall, signal = new AbortController().signal, model?: string) => ({
   callModel,
+  model,
   tools: {
     root,
     bash: new BashSession(root, {}),
@@ -114,6 +115,28 @@ describe("agent loop", () => {
       "usage",
       "message",
     ]);
+  });
+
+  it("sends the Claude-only server fallback only for Claude model IDs", async () => {
+    for (const [model, fallback] of [
+      ["claude-opus-5-5", true],
+      ["anthropic/claude-opus-4.5", true],
+      ["qwen/qwen4-35b-a3b", false],
+    ] as const) {
+      const m = scripted([reply("end_turn", [{ type: "text", text: "ok" }])]);
+      await runAgent(SPEC, deps(m.call, undefined, model));
+      const request = m.requests[0];
+      expect(request?.model).toBe(model);
+      if (fallback) {
+        expect(request).toMatchObject({
+          betas: ["server-side-fallback-2026-07-01"],
+          fallbacks: "default",
+        });
+      } else {
+        expect(request).not.toHaveProperty("betas");
+        expect(request).not.toHaveProperty("fallbacks");
+      }
+    }
   });
 
   it("sends a byte-identical prefix every turn, so prompt caching can hit", async () => {

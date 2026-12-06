@@ -3,8 +3,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import Anthropic from "@anthropic-ai/sdk";
-import { z } from "zod";
+import { AgentModel } from "@ca/contracts";
 import { anthropicModelCall } from "./agent.ts";
+import { adapterEnvSchema } from "./config.ts";
 import { GatewayLink } from "./gateway-link.ts";
 import { LocalLink } from "./local-link.ts";
 import { ADAPTER_VERSION, executeRun } from "./run.ts";
@@ -64,6 +65,7 @@ if (values.local) {
     runId,
     link,
     callModel: anthropicModelCall(client),
+    agentModel: AgentModel.parse(process.env.AGENT_MODEL),
     workspace,
     gitUrl: () => repo,
     toolOutputDir: path.join(outDir, "tool-output"),
@@ -75,20 +77,7 @@ if (values.local) {
 } else {
   let link: GatewayLink | undefined;
   try {
-    const parsed = z
-      .object({
-        RUN_ID: z.uuid(),
-        RUN_TOKEN: z.string().min(1),
-        // Authorization carries the run token. Use ws:// and http:// only on the platform's private
-        // sandbox network (Docker's internal network locally). Elsewhere use wss:// and https://.
-        GATEWAY_URL: z.string().regex(/^wss?:\/\//),
-        LLM_BASE_URL: z.url(),
-        GIT_BASE_URL: z.url(),
-        WORKSPACE: z.string().default("/workspace"),
-        TOOL_OUTPUT_DIR: z.string().default("/tmp/tool-output"),
-        COMMAND_TIMEOUT_MS: z.coerce.number().int().positive().default(600_000),
-      })
-      .safeParse(process.env);
+    const parsed = adapterEnvSchema.safeParse(process.env);
     if (!parsed.success) {
       console.error(parsed.error.issues);
       process.exitCode = 2;
@@ -110,6 +99,7 @@ if (values.local) {
         runId: env.RUN_ID,
         link,
         callModel: anthropicModelCall(client),
+        agentModel: env.AGENT_MODEL,
         workspace: env.WORKSPACE,
         gitUrl: (repo) => `${env.GIT_BASE_URL.replace(/\/$/, "")}/${repo}.git`,
         gitToken: env.RUN_TOKEN,

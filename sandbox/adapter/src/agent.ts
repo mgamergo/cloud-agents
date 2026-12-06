@@ -7,10 +7,10 @@ import type {
   BetaToolUseBlock,
 } from "@anthropic-ai/sdk/resources/beta/messages";
 import type { ErrorCode, RunEventDraft, RunSpec } from "@ca/contracts";
+import { DEFAULT_AGENT_MODEL, isClaudeModel } from "@ca/contracts";
 import { runTool, TOOL_DEFINITIONS, type ToolContext } from "./tools/index.ts";
 import { previewInput } from "./tools/truncate.ts";
 
-export const MODEL = "claude-opus-5-5";
 const MAX_TOKENS = 64_000;
 
 export class AgentError extends Error {
@@ -39,6 +39,8 @@ export function anthropicModelCall(client: Anthropic): ModelCall {
 
 export type AgentDeps = {
   callModel: ModelCall;
+  /** Messages API model id. Defaults to the platform's Claude model for direct unit-test use. */
+  model?: string;
   tools: ToolContext;
   emit: (e: RunEventDraft) => void;
   /** Resolves when the event pipeline has room. A slow pipeline slows the agent instead of eating memory. */
@@ -71,9 +73,15 @@ export type AgentResult = { summary: string; turns: number };
 
 export async function runAgent(spec: RunSpec, deps: AgentDeps): Promise<AgentResult> {
   const { emit, signal } = deps;
+  const model = deps.model ?? DEFAULT_AGENT_MODEL;
   const tools = { ...deps.tools, signal };
   const system = systemPrompt(spec);
   const messages: BetaMessageParam[] = [{ role: "user", content: spec.prompt }];
+  // Server-side fallback is an Anthropic/Claude feature. OpenRouter accepts the rest of the
+  // Anthropic-shaped request for other models but rejects this parameter's Claude-specific form.
+  const fallback = isClaudeModel(model)
+    ? { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" as const }
+    : {};
 
   for (let turn = 1; turn <= spec.maxTurns; turn++) {
     if (signal.aborted) throw new CancelledError("cancelled");
@@ -82,7 +90,7 @@ export async function runAgent(spec: RunSpec, deps: AgentDeps): Promise<AgentRes
 
     const messageId = `t${turn}`;
     const msg = await callModel(deps, messageId, {
-      model: MODEL,
+      model,
       max_tokens: MAX_TOKENS,
       system,
       tools: [...TOOL_DEFINITIONS],
@@ -92,9 +100,7 @@ export async function runAgent(spec: RunSpec, deps: AgentDeps): Promise<AgentRes
       output_config: { effort: "high" },
       // Automatic prompt caching: the API caches the longest stable prefix of tools + system + messages.
       cache_control: { type: "ephemeral" },
-      // If a safety classifier declines, the API retries on a fallback model inside the same call.
-      betas: ["server-side-fallback-2026-07-01"],
-      fallbacks: "default",
+      ...fallback,
     });
 
     const u = msg.usage;
