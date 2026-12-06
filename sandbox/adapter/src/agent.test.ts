@@ -139,6 +139,34 @@ describe("agent loop", () => {
     }
   });
 
+  it("emits zero usage when a response omits usage or reports null counts", async () => {
+    const end = { type: "text", text: "ok" };
+    const responses = [
+      { ...reply("end_turn", [end]), usage: undefined },
+      {
+        ...reply("end_turn", [end]),
+        usage: {
+          input_tokens: null,
+          output_tokens: null,
+          cache_read_input_tokens: null,
+          cache_creation_input_tokens: null,
+        },
+      },
+    ] as unknown as BetaMessage[];
+
+    for (const response of responses) {
+      events = [];
+      const m = scripted([response]);
+      await runAgent(SPEC, deps(m.call));
+      expect(events.find((event) => event.type === "usage")?.payload).toEqual({
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+      });
+    }
+  });
+
   it("sends a byte-identical prefix every turn, so prompt caching can hit", async () => {
     const m = scripted([
       reply("tool_use", [toolUse("u1", { command: "view", path: "a.txt" })]),

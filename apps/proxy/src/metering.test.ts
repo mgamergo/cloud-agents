@@ -59,7 +59,12 @@ describe("SseUsageMeter", () => {
       'data: {"type":"message_delta","usage":{"output_tokens":null,"cache_read_input_tokens":null,' +
         '"cache_creation_input_tokens":null}}\n\n',
     );
-    expect(meter.usage).toEqual({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
+    expect(meter.usage).toEqual({
+      inputTokens: 0,
+      outputTokens: 5,
+      cacheReadTokens: 40,
+      cacheWriteTokens: 0,
+    });
   });
 
   it("discards an overlong partial line and resumes metering at the next line", () => {

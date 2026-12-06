@@ -26,9 +26,9 @@ const eventSchema = z.discriminatedUnion("type", [
 ]);
 
 function mergeCount(value: number | null | undefined, previous?: number): number {
-  // OpenRouter reports unsupported counts (notably cache creation) as null. Null means zero, while
-  // a missing field in a cumulative SSE delta means the upstream did not repeat the previous count.
-  if (value === null) return 0;
+  // OpenRouter reports unsupported counts (notably cache creation) as null. A cumulative count cannot
+  // legitimately regress to zero, so null means "not reported": keep the last numeric count if there is
+  // one, otherwise meter it as zero. A missing field likewise means the upstream did not repeat it.
   return value ?? previous ?? 0;
 }
 

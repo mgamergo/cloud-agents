@@ -108,10 +108,10 @@ export async function runAgent(spec: RunSpec, deps: AgentDeps): Promise<AgentRes
       type: "usage",
       ephemeral: false,
       payload: {
-        inputTokens: u.input_tokens,
-        outputTokens: u.output_tokens,
-        cacheReadTokens: u.cache_read_input_tokens ?? 0,
-        cacheWriteTokens: u.cache_creation_input_tokens ?? 0,
+        inputTokens: u?.input_tokens ?? 0,
+        outputTokens: u?.output_tokens ?? 0,
+        cacheReadTokens: u?.cache_read_input_tokens ?? 0,
+        cacheWriteTokens: u?.cache_creation_input_tokens ?? 0,
       },
     });
     const text = msg.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");

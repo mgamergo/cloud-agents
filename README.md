@@ -83,8 +83,9 @@ testing live publication, since a successful task pushes a branch and opens a dr
 - Replace the development `RUN_TOKEN_SECRET` with a shared secret of at least 32 characters.
   Compose passes it to the proxy, gateway, and orchestrator.
 - The proxy defaults to `ANTHROPIC_BASE_URL=https://api.anthropic.com`; in live mode the URL must use HTTPS.
-- The adapter defaults to `AGENT_MODEL=claude-opus-5-5`. Set it to another Claude model ID to change the
-  model without changing the endpoint.
+- The adapter defaults to `AGENT_MODEL=claude-opus-5-5`. Set it to another current Claude model that
+  supports adaptive thinking and effort controls to change the model without changing the endpoint; older
+  Claude models can reject those request settings.
 
 Run `bun run stack:up` to apply the Compose settings.
 
@@ -161,6 +162,7 @@ CLERK_FRONTEND_API_URL=https://your-instance.clerk.accounts.dev
 OIDC_ISSUER=https://your-instance.clerk.accounts.dev
 OIDC_AUDIENCE=cloud-agents
 OIDC_JWKS_URL=https://your-instance.clerk.accounts.dev/.well-known/jwks.json
+SESSION_SECRET=<a new secret of at least 32 characters>
 # Optional, but recommended: the exact browser origin of this control plane.
 OIDC_AUTHORIZED_PARTY=http://127.0.0.1:8000
 ```

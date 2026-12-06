@@ -56,6 +56,15 @@ function TaskRow({ task, now }: { task: TaskView; now: number }) {
   );
 }
 
+export async function endSession(
+  signOutIdentity: (() => Promise<void>) | undefined,
+  logoutApi: () => Promise<void>,
+): Promise<void> {
+  // Clear the identity provider first: if it fails, the app session must remain usable for a retry.
+  await signOutIdentity?.();
+  await logoutApi();
+}
+
 export function DashboardContent({ signOutIdentity }: { signOutIdentity?: () => Promise<void> }) {
   const me = useOutletContext<Me>();
   const queryClient = useQueryClient();
@@ -74,7 +83,7 @@ export function DashboardContent({ signOutIdentity }: { signOutIdentity?: () => 
   useDashboardStream(tasks.data !== undefined);
 
   const signOut = useMutation({
-    mutationFn: () => Promise.all([logout(), signOutIdentity?.()]).then(() => undefined),
+    mutationFn: () => endSession(signOutIdentity, logout),
     onSuccess: async () => {
       await navigate("/login", { replace: true });
       queryClient.clear();
