@@ -60,3 +60,14 @@ it("preserves a single configured model outside the catalog when AGENT_MODELS is
   expect(env.agentModels).toHaveLength(1);
   expect(env.agentModels[0]).toMatchObject({ id: "anthropic/claude-future" });
 });
+
+it("validates the trace URL template only when configured", () => {
+  const template = "https://traces.example.test/trace/{traceId}";
+  expect(loadApiEnv({ ...requiredEnv, TRACE_URL_TEMPLATE: template }).TRACE_URL_TEMPLATE).toBe(template);
+  expect(loadApiEnv(requiredEnv).TRACE_URL_TEMPLATE).toBeUndefined();
+  for (const invalid of ["ftp://traces.example/{traceId}", "https://traces.example/trace"]) {
+    expect(() => loadApiEnv({ ...requiredEnv, TRACE_URL_TEMPLATE: invalid })).toThrow(
+      /TRACE_URL_TEMPLATE: must be an http\(s\) URL containing \{traceId\}/,
+    );
+  }
+});

@@ -1,0 +1,54 @@
+# Opt-in observability overlay (Grafana + Tempo + Prometheus + Loki + OTel Collector).
+# Start with:
+#   docker compose -f infra/docker-compose.yml -f infra/docker-compose.observability.yml up -d --wait
+# or `bun run stack:up:obs`.
+x-otel-enabled: &otel-enabled
+  OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://observability:4318}
+
+x-admin-token: &admin-token
+  ADMIN_TOKEN: ${ADMIN_TOKEN:-dev-observability-admin-token}
+
+services:
+  api:
+    environment:
+      <<: *otel-enabled
+      TRACE_URL_TEMPLATE: "http://127.0.0.1:3000/explore?schemaVersion=1&panes=%7B%22tvl%22%3A%7B%22datasource%22%3A%22tempo%22%2C%22queries%22%3A%5B%7B%22refId%22%3A%22A%22%2C%22query%22%3A%22{traceId}%22%2C%22queryType%22%3A%22traceql%22%2C%22limit%22%3A20%2C%22tableType%22%3A%22traces%22%7D%5D%2C%22range%22%3A%7B%22from%22%3A%22now-1h%22%2C%22to%22%3A%22now%22%7D%7D%7D&orgId=1"
+
+  gateway:
+    environment:
+      <<: [*otel-enabled, *admin-token]
+
+  persistor:
+    environment:
+      <<: *otel-enabled
+
+  proxy:
+    environment:
+      <<: [*otel-enabled, *admin-token]
+
+  orchestrator:
+    environment:
+      <<: *otel-enabled
+
+  observability:
+    image: grafana/otel-lgtm:0.11.5
+    ports:
+      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:4318:4318"
+    environment:
+      <<: *admin-token
+    volumes:
+      - ./observability/otelcol-config.yaml:/otel-lgtm/otelcol-config.yaml:ro
+      - ./observability/grafana-dashboards.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/cloud-agents.yaml:ro
+      - ./observability/dashboards:/otel-lgtm/dashboards:ro
+    depends_on:
+      api: { condition: service_healthy }
+      gateway: { condition: service_healthy }
+      proxy: { condition: service_healthy }
+      orchestrator: { condition: service_healthy }
+      persistor: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/api/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 30

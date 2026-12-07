@@ -57,6 +57,10 @@ export class StatusBus {
     return subscribe(this.owners, ownerId, fn);
   }
 
+  get isSubscribed(): boolean {
+    return this.listener.isSubscribed;
+  }
+
   onReconnect(fn: () => void): () => void {
     this.reconnectListeners.add(fn);
     return () => {

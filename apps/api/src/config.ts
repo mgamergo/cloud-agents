@@ -49,6 +49,7 @@ const apiEnv = {
   OIDC_JWKS_URL: optionalSetting,
   OIDC_ALGORITHM: z.enum(["RS256", "ES256", "PS256"]).default("RS256"),
   OIDC_AUTHORIZED_PARTY: optionalSetting,
+  TRACE_URL_TEMPLATE: optionalSetting,
   API_WRITES_PER_MINUTE: envs.int(DEFAULT_WRITES_PER_MINUTE).pipe(z.number().int().positive()),
   API_SSE_PER_OWNER: envs.int(DEFAULT_SSE_PER_OWNER).pipe(z.number().int().positive()),
   DEV_REPOS: devRepos,
@@ -70,6 +71,15 @@ export function loadApiEnv(source: NodeJS.ProcessEnv = process.env) {
   const production = env.NODE_ENV === "production";
   const cookieSecure = source.COOKIE_SECURE === undefined ? production : env.COOKIE_SECURE;
   const oidc = oidcConfig(env, production);
+  if (
+    env.TRACE_URL_TEMPLATE &&
+    ((!env.TRACE_URL_TEMPLATE.startsWith("http://") && !env.TRACE_URL_TEMPLATE.startsWith("https://")) ||
+      !env.TRACE_URL_TEMPLATE.includes("{traceId}"))
+  ) {
+    throw new Error(
+      "invalid environment:\n  TRACE_URL_TEMPLATE: must be an http(s) URL containing {traceId}",
+    );
+  }
   if (oidc && env.SESSION_SECRET === "dev-session-secret-change-me-0123456789") {
     throw new Error("invalid environment:\n  SESSION_SECRET: replace the development default to enable OIDC");
   }

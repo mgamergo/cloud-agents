@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { ApiDeps } from "../app.ts";
 import { authenticatedUser } from "../auth.ts";
 import { sendError } from "../errors.ts";
+import type { ApiMetrics } from "../metrics.ts";
 import { cancelRun, eventsPage, getOwnedRun, retryRun } from "../queries.ts";
 import { toRunView } from "../views.ts";
 
@@ -14,7 +15,11 @@ const EventQuery = z.object({
 });
 
 /** Registers the run, cancellation, event history, and diff routes in an authenticated scope. */
-export function registerRunRoutes(app: FastifyInstance, { pool, blobs, config }: ApiDeps): void {
+export function registerRunRoutes(
+  app: FastifyInstance,
+  { pool, blobs, config }: ApiDeps,
+  metrics?: ApiMetrics,
+): void {
   app.get("/v1/runs/:id", async (request, reply) => {
     const { id: ownerId } = authenticatedUser(request);
     const { id } = RunParams.parse(request.params);
@@ -29,6 +34,9 @@ export function registerRunRoutes(app: FastifyInstance, { pool, blobs, config }:
     const result = await cancelRun(pool, ownerId, id);
     if (result.kind === "not_found") return sendError(reply, "not_found", "run not found");
     if (result.kind === "conflict") return sendError(reply, "conflict", result.message);
+    if (result.transitioned && result.status === "CANCELLED") {
+      metrics?.runsTerminal.inc({ status: "CANCELLED", error_code: "none" });
+    }
     return reply.code(202).send({ status: result.status } satisfies CancelResult);
   });
 

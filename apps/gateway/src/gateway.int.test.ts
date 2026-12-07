@@ -202,6 +202,22 @@ it("acks a resent event without adding a duplicate to the live stream", async ()
   expect(await cache.redis.xlen(keys.runEvents(runId))).toBe(3);
 });
 
+it("serves metrics and readiness", async () => {
+  const ready = await fetch(`http://127.0.0.1:${port}/readyz`);
+  expect(ready.status).toBe(200);
+  expect(await ready.json()).toMatchObject({
+    ok: true,
+    checks: { postgres: true, redis: true, cancelListener: true },
+  });
+
+  const response = await fetch(`http://127.0.0.1:${port}/metrics`);
+  expect(response.status).toBe(200);
+  const text = await response.text();
+  expect(text).toContain("ca_gateway_connections_active");
+  expect(text).toContain("ca_gateway_progress_dirty_runs");
+  expect(text).toContain("ca_gateway_events_ingested_total");
+});
+
 it("rejects a bad token and a finished run", async () => {
   const { runId } = await provisioningRun();
   const expires = new Date(Date.now() + 600_000);

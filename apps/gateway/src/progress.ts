@@ -9,11 +9,17 @@ export class ProgressTracker {
   private readonly dirty = new Map<string, number>();
   private readonly flushing = new Map<string, Promise<void>>();
   private timer?: NodeJS.Timeout;
+  private readonly onFlushError?: () => void;
 
-  constructor(pool: Pool, log: Logger, everyMs: number) {
+  constructor(pool: Pool, log: Logger, everyMs: number, onFlushError?: () => void) {
     this.pool = pool;
     this.log = log;
     this.everyMs = everyMs;
+    this.onFlushError = onFlushError;
+  }
+
+  get dirtyCount(): number {
+    return this.dirty.size;
   }
 
   mark(runId: string, seq: number): void {
@@ -55,6 +61,7 @@ export class ProgressTracker {
       )
       .then(() => {})
       .catch((err: unknown) => {
+        this.onFlushError?.();
         this.log.warn({ err, runId }, "progress update failed");
         this.mark(runId, seq);
         throw err;

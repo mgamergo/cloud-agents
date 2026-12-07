@@ -1,16 +1,25 @@
 import { createPool, migrate } from "@ca/db";
-import { createLogger, createRedis, onShutdown, S3BlobStore } from "@ca/server-kit";
+import {
+  createLogger,
+  createMetricsRegistry,
+  createRedis,
+  initTelemetry,
+  onShutdown,
+  S3BlobStore,
+} from "@ca/server-kit";
 import { buildApp } from "./app.ts";
 import { loadApiEnv } from "./config.ts";
 
 const env = loadApiEnv();
 
+const telemetry = initTelemetry({ service: "api" });
 const log = createLogger("api");
 const pool = createPool(env.DATABASE_URL, {
   application: "api",
   onError: (err) => log.error({ err }, "postgres idle client error"),
 });
 const shutdown = onShutdown(log);
+shutdown.add(() => telemetry.shutdown());
 shutdown.add(() => pool.end());
 await migrate(pool);
 if (shutdown.stopping) process.exit(0);
@@ -28,6 +37,8 @@ const blobs = new S3BlobStore({
 });
 await blobs.ensureBucket();
 if (shutdown.stopping) process.exit(0);
+const metrics = createMetricsRegistry("api", { collectDefaults: true });
+metrics.registerPool(pool, "api");
 const app = await buildApp({
   pool,
   databaseUrl: env.DATABASE_URL,
@@ -35,6 +46,7 @@ const app = await buildApp({
   tailerRedis: createRedis(env.REDIS_URL, "api-tailer"),
   blobs,
   log,
+  metrics,
   config: {
     sessionSecret: env.SESSION_SECRET,
     cookieSecure: env.COOKIE_SECURE,
@@ -45,6 +57,7 @@ const app = await buildApp({
     oidc: env.oidc,
     writesPerMinute: env.API_WRITES_PER_MINUTE,
     ssePerOwner: env.API_SSE_PER_OWNER,
+    traceUrlTemplate: env.TRACE_URL_TEMPLATE,
   },
 });
 shutdown.add(() => app.close());

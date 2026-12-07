@@ -1,4 +1,5 @@
 import { pino } from "pino";
+import { activeTraceContext } from "./telemetry.ts";
 
 export type Logger = pino.Logger;
 
@@ -19,6 +20,7 @@ export function createLogger(service: string, destination?: pino.DestinationStre
   const options: pino.LoggerOptions = {
     level: process.env.LOG_LEVEL ?? "info",
     base: { service },
+    mixin: () => activeTraceContext() ?? {},
     timestamp: pino.stdTimeFunctions.isoTime,
     // Defence in depth: never print these even if someone logs a whole config or request object.
     // Pino matches explicit paths, so nested header objects need their own entries.

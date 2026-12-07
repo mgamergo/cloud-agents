@@ -51,6 +51,7 @@ function setup(provider = new FakeProvider(), overrides: Partial<OrchestratorCon
     orphanGraceMs: 120_000,
     finalizingMinutes: 5,
     maxFinalizers: 2,
+    adminPort: 9091,
     ...overrides,
   };
   const log = createLogger("test");

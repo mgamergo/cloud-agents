@@ -19,6 +19,7 @@ import {
   transition,
   withTx,
 } from "@ca/db";
+import { createRunTraceParent } from "@ca/server-kit";
 import { v7 as uuidv7 } from "uuid";
 import { type TaskRow, toTaskDetailView, toTaskView } from "./views.ts";
 
@@ -89,10 +90,16 @@ export async function createTask(
     const runIds: string[] = [];
     for (const model of models) {
       const runId = uuidv7();
+      const { traceParent } = createRunTraceParent({
+        "ca.task_id": taskId,
+        "ca.run_id": runId,
+        "ca.repo": repo,
+        "ca.model": model,
+      });
       const inserted = await tx.query(
-        `INSERT INTO runs (id, task_id, model, created_with_task)
-         SELECT $1, t.id, $4, true FROM tasks t WHERE t.id = $2 AND t.owner_id = $3`,
-        [runId, taskId, ownerId, model],
+        `INSERT INTO runs (id, task_id, model, created_with_task, trace_parent)
+         SELECT $1, t.id, $4, true, $5 FROM tasks t WHERE t.id = $2 AND t.owner_id = $3`,
+        [runId, taskId, ownerId, model, traceParent],
       );
       if (inserted.rowCount !== 1) throw new Error("new task is missing its owner");
       runIds.push(runId);
@@ -183,9 +190,14 @@ async function insertRetry(
   args: { taskId: string; ownerId: string; latest: LatestRunRow },
 ): Promise<string | null> {
   const runId = uuidv7();
+  const { traceParent } = createRunTraceParent({
+    "ca.task_id": args.taskId,
+    "ca.run_id": runId,
+    "ca.attempt": args.latest.attempt + 1,
+  });
   const { rows } = await tx.query<{ id: string }>(
-    `INSERT INTO runs (id, task_id, attempt, max_turns, token_budget, model)
-     SELECT $1, t.id, $3 + 1, $4, $5, $6 FROM tasks t WHERE t.id = $2 AND t.owner_id = $7
+    `INSERT INTO runs (id, task_id, attempt, max_turns, token_budget, model, trace_parent)
+     SELECT $1, t.id, $3 + 1, $4, $5, $6, $8 FROM tasks t WHERE t.id = $2 AND t.owner_id = $7
      ON CONFLICT DO NOTHING RETURNING id`,
     [
       runId,
@@ -195,6 +207,7 @@ async function insertRetry(
       args.latest.tokenBudget,
       args.latest.model,
       args.ownerId,
+      traceParent,
     ],
   );
   return rows[0]?.id ?? null;
@@ -324,7 +337,7 @@ export async function cancelRun(
   pool: Pool,
   ownerId: string,
   runId: string,
-): Promise<MutationResult<CancelResult>> {
+): Promise<MutationResult<CancelResult & { transitioned: boolean }>> {
   return withTx(pool, async (tx) => {
     const { rows } = await tx.query<CancelResult>(
       `SELECT r.status FROM runs r JOIN tasks t ON t.id = r.task_id
@@ -336,13 +349,13 @@ export async function cancelRun(
     switch (run.status) {
       case "CANCELLED":
       case "CANCELLING":
-        return { kind: "ok", status: run.status };
+        return { kind: "ok", status: run.status, transitioned: false };
       case "QUEUED":
       case "PROVISIONING":
       case "RUNNING": {
         const status = run.status === "QUEUED" ? "CANCELLED" : "CANCELLING";
-        await transition(tx, { runId, to: status, from: [run.status] });
-        return { kind: "ok", status };
+        const updated = await transition(tx, { runId, to: status, from: [run.status] });
+        return { kind: "ok", status, transitioned: updated !== null };
       }
       default:
         return { kind: "conflict", message: `run is ${run.status}` };

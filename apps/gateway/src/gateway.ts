@@ -4,9 +4,13 @@ import { CloseCode, type GatewayToSandbox, type RunStatus } from "@ca/contracts"
 import { getRun, type Pool, PostgresListener } from "@ca/db";
 import {
   type BlobStore,
+  createMetricsRegistry,
   drainHttp,
+  evaluateReadiness,
   extractToken,
+  isTrustedOperationalRequest,
   type Logger,
+  type MetricsRegistry,
   type Redis,
   RunTokenError,
   verifyRunToken,
@@ -14,6 +18,7 @@ import {
 import { WebSocketServer } from "ws";
 import { handleArtifact } from "./artifacts.ts";
 import { SandboxConnection } from "./connection.ts";
+import { createGatewayMetrics } from "./metrics.ts";
 import { ProgressTracker } from "./progress.ts";
 
 export type GatewayDeps = {
@@ -24,6 +29,8 @@ export type GatewayDeps = {
   log: Logger;
   tokenSecret: string;
   progressEveryMs?: number;
+  metrics?: MetricsRegistry;
+  adminToken?: string | undefined;
 };
 
 export type Gateway = { server: Server; listen(port: number): Promise<number>; close(): Promise<void> };
@@ -40,10 +47,19 @@ export async function cancelledAmong(pool: Pool, runIds: string[]): Promise<stri
 /** Serves sandbox WebSockets, artifact uploads, and the health endpoint. */
 export async function createGateway(deps: GatewayDeps): Promise<Gateway> {
   const { pool, databaseUrl, redis, blobs, log, tokenSecret } = deps;
-  const progress = new ProgressTracker(pool, log, deps.progressEveryMs ?? 2000);
-  progress.start();
-
+  const metrics = deps.metrics ?? createMetricsRegistry("gateway");
   const connections = new Set<SandboxConnection>();
+  let progress: ProgressTracker | undefined;
+  const gatewayMetrics = createGatewayMetrics(metrics, () => ({
+    activeConnections: connections.size,
+    progressDirtyRuns: progress?.dirtyCount ?? 0,
+  }));
+  const tracker = new ProgressTracker(pool, log, deps.progressEveryMs ?? 2000, () =>
+    gatewayMetrics.progressFlushErrors.inc(),
+  );
+  progress = tracker;
+  tracker.start();
+
   const cancels = new PostgresListener({
     databaseUrl,
     name: "gateway-cancel",
@@ -85,12 +101,39 @@ export async function createGateway(deps: GatewayDeps): Promise<Gateway> {
       return;
     }
     try {
-      if (req.method === "GET" && req.url === "/healthz") {
+      const path = req.url?.split("?", 1)[0];
+      if (req.method === "GET" && path === "/healthz") {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ ok: true }));
         return;
       }
-      if (await handleArtifact(req, res, deps)) return;
+      if (req.method === "GET" && (path === "/metrics" || path === "/readyz")) {
+        if (!isTrustedOperationalRequest(req, deps.adminToken)) {
+          res.writeHead(403, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: "forbidden" }));
+          return;
+        }
+        if (path === "/metrics") {
+          res.writeHead(200, { "content-type": metrics.contentType });
+          res.end(await metrics.metrics());
+          return;
+        }
+        const readiness = await evaluateReadiness([
+          {
+            name: "postgres",
+            check: async () => {
+              await pool.query("SELECT 1");
+              return true;
+            },
+          },
+          { name: "redis", check: async () => (await redis.ping()) === "PONG" },
+          { name: "cancelListener", check: () => cancels.isSubscribed },
+        ]);
+        res.writeHead(readiness.ok ? 200 : 503, { "content-type": "application/json" });
+        res.end(JSON.stringify(readiness));
+        return;
+      }
+      if (await handleArtifact(req, res, { pool, blobs, tokenSecret, log, metrics: gatewayMetrics })) return;
       res.writeHead(404, { "content-type": "application/json" });
       res.end(JSON.stringify({ error: "not_found" }));
     } catch (err) {
@@ -111,14 +154,16 @@ export async function createGateway(deps: GatewayDeps): Promise<Gateway> {
     socket.on("error", onError);
     try {
       let runId: string | undefined;
+      let acceptedRunId: string | undefined;
       let rejectReason = "invalid run token";
       let rejectStatus: RunStatus | undefined;
       try {
         const claims = await verifyRunToken(tokenSecret, extractToken(req.headers));
+        runId = claims.runId;
         const run = await getRun(pool, claims.runId);
         if (!run) rejectReason = "run not found";
         else if (run.status === "PROVISIONING" || run.status === "RUNNING" || run.status === "FINALIZING") {
-          runId = claims.runId;
+          acceptedRunId = claims.runId;
         } else {
           rejectStatus = run.status;
           rejectReason = `run is ${run.status}`;
@@ -132,7 +177,8 @@ export async function createGateway(deps: GatewayDeps): Promise<Gateway> {
       }
       wss.handleUpgrade(req, socket, head, (ws) => {
         ws.on("error", (err) => log.warn({ err, runId }, "sandbox socket error"));
-        if (runId === undefined) {
+        if (acceptedRunId === undefined) {
+          log.info({ runId, reason: rejectReason, status: rejectStatus }, "sandbox connection rejected");
           ws.send(
             JSON.stringify({
               type: "reject",
@@ -143,7 +189,14 @@ export async function createGateway(deps: GatewayDeps): Promise<Gateway> {
           ws.close(CloseCode.Rejected, rejectReason);
           return;
         }
-        const connection = new SandboxConnection(ws, runId, { pool, redis, blobs, log, progress });
+        const connection = new SandboxConnection(ws, acceptedRunId, {
+          pool,
+          redis,
+          blobs,
+          log,
+          progress: tracker,
+          metrics: gatewayMetrics,
+        });
         connections.add(connection);
         ws.on("close", () => void connection.close().finally(() => connections.delete(connection)));
       });
@@ -180,7 +233,7 @@ export async function createGateway(deps: GatewayDeps): Promise<Gateway> {
         wss.close();
       });
       await Promise.all([drainHttp(server), sockets, cancels.stop()]);
-      await progress.stop();
+      await tracker.stop();
     },
   };
 }

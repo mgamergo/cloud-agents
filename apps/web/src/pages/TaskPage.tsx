@@ -190,6 +190,7 @@ export function TaskPage() {
               models={models.data?.items ?? []}
               eventsByRun={stream.eventsByRun}
               statuses={stream.statuses}
+              defaultModel={models.data?.configuredDefault}
             />
           </section>
           <section className="section" aria-labelledby="compare-title">

@@ -6,6 +6,7 @@ import {
   type TaskView,
 } from "@ca/contracts";
 import type { RunRow } from "@ca/db";
+import { parseTraceId } from "@ca/server-kit";
 
 /** Task columns shared by the list and detail views. */
 export type TaskRow = {
@@ -30,13 +31,16 @@ export function toRunView(row: RunRow, defaultModel = DEFAULT_AGENT_MODEL): RunV
     baseSha: row.baseSha,
     resultBranch: row.resultBranch,
     prUrl: row.prUrl,
+    tokenBudget: row.tokenBudget,
     ...usage,
     costUsd: costUsd(usage, row.model, defaultModel),
     model: row.model,
     lastEventSeq: row.lastEventSeq,
     createdAt: row.createdAt.toISOString(),
     startedAt: row.startedAt?.toISOString() ?? null,
+    finalizingStartedAt: row.finalizingStartedAt?.toISOString() ?? null,
     finishedAt: row.finishedAt?.toISOString() ?? null,
+    traceId: parseTraceId(row.traceParent),
   };
 }
 

@@ -21,6 +21,7 @@ export class PostgresListener {
   private client?: pg.Client;
   private reconnectTimer?: NodeJS.Timeout;
   private retryMs = 1000;
+  private subscribed = false;
   private attempted = false;
   private stopped = false;
 
@@ -44,6 +45,7 @@ export class PostgresListener {
     this.client = client;
     const reconnect = (err?: unknown) => {
       if (this.stopped || this.client !== client) return;
+      this.subscribed = false;
       this.client = undefined;
       const retryInMs = this.retryMs;
       this.retryMs = Math.min(10_000, retryInMs * 2);
@@ -72,14 +74,20 @@ export class PostgresListener {
       if (this.stopped || this.client !== client) return;
       this.retryMs = 1000;
       if (reconnecting) log.info({ listener: name }, "postgres listener reconnected");
+      this.subscribed = true;
       onSubscribed(reconnecting);
     } catch (err) {
       reconnect(err);
     }
   }
 
+  get isSubscribed(): boolean {
+    return this.subscribed && !this.stopped;
+  }
+
   async stop(): Promise<void> {
     this.stopped = true;
+    this.subscribed = false;
     clearTimeout(this.reconnectTimer);
     const client = this.client;
     this.client = undefined;

@@ -15,12 +15,12 @@ Legend: ✅ implemented · 🚧 in progress · ⏳ planned · ⏸ deferred · �
 | 5. Credential proxy | `/llm` with key injection + metering + budget, `/git` read-only for one repo (served by the GitHub mock's read side), internal network, a real sandbox container end to end | Inside a sandbox, `env` shows no real secret and the internet is unreachable | ✅ |
 | 6. Git + PRs | GitHub App tokens, finalizer, policy checks, idempotent PR, local GitHub mock | A draft PR appears; re-running finalize creates no second PR | ✅ |
 | 7. Reliability | Cancel, reaper, adoption, retries with backoff, graceful shutdown, chaos tests | Killing any one process mid-run loses no run and leaks no sandbox | ✅ |
-| 8. Observability | OpenTelemetry trace per run, Prometheus metrics, cost accounting in the UI | One trace shows a whole run; cost appears live | ⏸ |
+| 8. Observability | OpenTelemetry trace per run, Prometheus metrics, cost accounting in the UI | One trace shows a whole run; cost appears live | ✅ |
 | 9. Hardening + docs | gVisor runtime option, rate limits, README quickstart, demo script | A stranger can follow the README and run it | ✅ |
 
 ## Deferred
 
-The project owner deferred phase 8 to do phase 9 first. The scope of phase 8 is unchanged.
+None. Phase 8 was initially deferred until after phase 9 and is now implemented.
 
 ## Future ideas (not scheduled)
 

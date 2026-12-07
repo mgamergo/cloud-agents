@@ -1,4 +1,4 @@
-import type { CatalogModel, RunView } from "@ca/contracts";
+import type { CatalogModel, RunEvent, RunView } from "@ca/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import { Lanes } from "./Lanes";
@@ -39,6 +39,17 @@ function run(status: RunView["status"], id: string, finishedAt: string | null): 
   };
 }
 
+function usageEvent(runId: string, seq: number, inputTokens: number, outputTokens: number): RunEvent {
+  return {
+    runId,
+    seq,
+    ts: "2026-11-28T08:00:10.000Z",
+    type: "usage",
+    ephemeral: false,
+    payload: { inputTokens, outputTokens, cacheReadTokens: 0, cacheWriteTokens: 0 },
+  };
+}
+
 it("renders running and finished lanes differently", () => {
   const html = renderToStaticMarkup(
     <Lanes
@@ -72,4 +83,32 @@ it("does not count queue time as execution for a run cancelled before start", ()
   );
   expect(html).toContain("Cancelled");
   expect(html).toContain("<b>0 s</b>");
+});
+
+it("updates lane cost live from usage events without regressing below the snapshot", () => {
+  const active = run("RUNNING", "e32a32c9-53fc-43d7-b742-33f98bb91c33", null);
+  const eventsByRun = {
+    [active.id]: [usageEvent(active.id, 1, 500_000, 500_000), usageEvent(active.id, 2, 500_000, 500_000)],
+  };
+  const html = renderToStaticMarkup(
+    <Lanes
+      runs={[active]}
+      models={[model]}
+      eventsByRun={eventsByRun}
+      defaultModel={model.id}
+      now={Date.parse("2026-11-28T08:02:00.000Z")}
+    />,
+  );
+  expect(html).toContain("<b>$0.42</b> spent");
+
+  const snapshotAhead = renderToStaticMarkup(
+    <Lanes
+      runs={[{ ...active, costUsd: 0.5 }]}
+      models={[model]}
+      eventsByRun={eventsByRun}
+      defaultModel={model.id}
+      now={Date.parse("2026-11-28T08:02:00.000Z")}
+    />,
+  );
+  expect(snapshotAhead).toContain("<b>$0.50</b> spent");
 });

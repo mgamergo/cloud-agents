@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { MAX_SSE_LINE_LENGTH, SseUsageMeter, usageFromMessage } from "./metering.ts";
 
 describe("SseUsageMeter", () => {
@@ -89,6 +89,16 @@ describe("SseUsageMeter", () => {
     const delta = 'data: {"type":"message_delta","usage":{"output_tokens":12}}';
     meter.push(`${overlong.padEnd(MAX_SSE_LINE_LENGTH + 1)}\n${delta}\n`);
     expect(meter.usage).toMatchObject({ inputTokens: 0, outputTokens: 12 });
+  });
+
+  it("fires onFirstContent once on the first content_block_delta, not on message_start", () => {
+    const onFirstContent = vi.fn();
+    const meter = new SseUsageMeter(onFirstContent);
+    meter.push('data: {"type":"message_start","message":{"usage":{"input_tokens":10}}}\n');
+    expect(onFirstContent).not.toHaveBeenCalled();
+    meter.push('data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"hi"}}\n');
+    meter.push('data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"!"}}\n');
+    expect(onFirstContent).toHaveBeenCalledTimes(1);
   });
 });
 

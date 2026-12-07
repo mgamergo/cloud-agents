@@ -128,6 +128,29 @@ it("dev login sets a session and /v1/me returns the user", async () => {
   expect(logout.headers["set-cookie"]).toMatch(/^ca_session=;/);
 });
 
+it("exposes readiness and Prometheus metrics without recording operational scrapes as HTTP traffic", async () => {
+  const ready = await app.inject({ url: "/readyz" });
+  expect(ready.statusCode).toBe(200);
+  expect(ready.json()).toEqual({ ok: true, checks: { postgres: true, redis: true, statusBus: true } });
+
+  const response = await app.inject({ url: "/metrics" });
+  expect(response.statusCode).toBe(200);
+  expect(response.headers["content-type"]).toContain("text/plain");
+  expect(response.body).toContain("# TYPE ca_http_requests_total counter");
+  expect(response.body).not.toContain('route="/readyz"');
+  expect(response.body).not.toContain('route="/metrics"');
+});
+
+it("persists a root traceparent when creating a run", async () => {
+  const cookie = await login("Tracing");
+  const created = await createTask(cookie);
+  const { rows } = await db.pool.query<{ traceParent: string | null }>(
+    `SELECT trace_parent AS "traceParent" FROM runs WHERE id = $1`,
+    [created.runId],
+  );
+  expect(rows[0]?.traceParent).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+});
+
 it("creating a task is idempotent per key", async () => {
   const cookie = await login("Idempotency");
   const key = uuidv7();

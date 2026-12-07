@@ -1,5 +1,5 @@
-import type { CatalogModel, RunEvent, RunView } from "@ca/contracts";
-import { isTerminal } from "@ca/contracts";
+import type { CatalogModel, RunEvent, RunView, TokenUsage } from "@ca/contracts";
+import { costUsd, isTerminal } from "@ca/contracts";
 import type { CSSProperties } from "react";
 import { formatCost, formatDuration } from "../format";
 import { classifyToolActivity } from "../lanes/classify";
@@ -43,18 +43,33 @@ function terminalOutcome(run: RunView, status: RunView["status"]): string {
   return "Failed";
 }
 
+export function liveUsageFromEvents(events: readonly RunEvent[] | undefined): TokenUsage | null {
+  let usage: TokenUsage | null = null;
+  for (const event of events ?? []) {
+    if (event.type !== "usage") continue;
+    usage ??= { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+    usage.inputTokens += event.payload.inputTokens;
+    usage.outputTokens += event.payload.outputTokens;
+    usage.cacheReadTokens += event.payload.cacheReadTokens;
+    usage.cacheWriteTokens += event.payload.cacheWriteTokens;
+  }
+  return usage;
+}
+
 export function Lanes({
   runs,
   models,
   eventsByRun = {},
   statuses = {},
   now = Date.now(),
+  defaultModel,
 }: {
   runs: RunView[];
   models: CatalogModel[];
   eventsByRun?: Record<string, RunEvent[]>;
   statuses?: Record<string, RunView["status"]>;
   now?: number;
+  defaultModel?: string;
 }) {
   if (runs.length === 0) return null;
   const start = Math.min(...runs.map((run) => Date.parse(run.startedAt ?? run.createdAt)));
@@ -97,6 +112,9 @@ export function Lanes({
         const left = Math.max(0, Math.min(100, ((runStart - start) / span) * 100));
         const width = Math.max(1, Math.min(100 - left, ((runEnd - runStart) / span) * 100));
         const activity = classifyToolActivity(eventsByRun[run.id] ?? []);
+        const liveUsage = liveUsageFromEvents(eventsByRun[run.id]);
+        const liveCost = liveUsage ? costUsd(liveUsage, run.model, defaultModel) : null;
+        const spent = liveCost === null ? run.costUsd : Math.max(run.costUsd, liveCost);
         const latest = activity.at(-1);
         const done = isTerminal(status);
         const pr = prNumber(run.prUrl);
@@ -141,7 +159,7 @@ export function Lanes({
             <div className="stat">
               <b>{formatDuration(Math.max(0, runEnd - runStart))}</b>
               <br />
-              <b>{formatCost(run.costUsd)}</b> spent
+              <b>{formatCost(spent)}</b> spent
             </div>
             <span className={`pill ${run.prUrl ? "ok" : done ? "bad" : "working"}`}>
               {run.prUrl ? "PR ready" : done ? terminalOutcome(run, status) : "Working"}

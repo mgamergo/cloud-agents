@@ -48,6 +48,7 @@ export const RunView = z.object({
   baseSha: z.string().nullable(),
   resultBranch: z.string().nullable(),
   prUrl: z.string().nullable(),
+  tokenBudget: z.number().optional(),
   inputTokens: z.number(),
   outputTokens: z.number(),
   cacheReadTokens: z.number(),
@@ -58,7 +59,9 @@ export const RunView = z.object({
   lastEventSeq: z.number(),
   createdAt: z.string(),
   startedAt: z.string().nullable(),
+  finalizingStartedAt: z.string().nullable().optional(),
   finishedAt: z.string().nullable(),
+  traceId: z.string().nullable().optional(),
 });
 export type RunView = z.infer<typeof RunView>;
 
@@ -101,7 +104,10 @@ export type ApiError = z.infer<typeof ApiError>;
 export const Me = z.object({ id: z.string(), name: z.string() });
 export type Me = z.infer<typeof Me>;
 
-export const PublicConfig = z.object({ devLoginEnabled: z.boolean() });
+export const PublicConfig = z.object({
+  devLoginEnabled: z.boolean(),
+  traceUrlTemplate: z.string().nullable().optional(),
+});
 export type PublicConfig = z.infer<typeof PublicConfig>;
 
 export const CatalogModel = z.object({

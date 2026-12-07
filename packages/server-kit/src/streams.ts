@@ -61,9 +61,12 @@ export function createRedis(url: string, name: string): Redis {
  * first write arrives after a higher seq on a new socket is rejected as a duplicate. The persisted
  * `message` carries the authoritative text if a fragment of the typing animation is lost.
  */
-export async function appendEvent(redis: Redis, ev: RunEvent): Promise<void> {
+export async function appendEvent(redis: Redis, ev: RunEvent, traceParent?: string | null): Promise<void> {
   const data = JSON.stringify(ev);
-  if (!ev.ephemeral) await redis.xadd(keys.persist(shardOf(ev.runId)), "*", "data", data);
+  if (!ev.ephemeral) {
+    const fields = traceParent ? ["data", data, "traceparent", traceParent] : ["data", data];
+    await redis.xadd(keys.persist(shardOf(ev.runId)), "*", ...fields);
+  }
   try {
     await redis.xadd(
       keys.runEvents(ev.runId),
@@ -100,6 +103,14 @@ export function parseEntry(fields: string[]): RunEvent | null {
   } catch {
     return null;
   }
+}
+
+/** Extracts the optional W3C traceparent stored alongside a persist stream entry. */
+export function parseEntryTraceParent(fields: string[]): string | null {
+  for (let i = 0; i < fields.length - 1; i += 2) {
+    if (fields[i] === "traceparent") return fields[i + 1] || null;
+  }
+  return null;
 }
 
 /** After a run ends, keep its live stream for a day for late viewers, then let Redis drop it. */

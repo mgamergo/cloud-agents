@@ -3,6 +3,7 @@ import { checkDevLogin, envs, type Logger, loadEnv, S3BlobStore } from "@ca/serv
 import { z } from "zod";
 import { Finalizer } from "./finalizer.ts";
 import { appCredential, Github, MOCK_APP_CREDENTIAL } from "./github.ts";
+import type { OrchestratorMetrics } from "./metrics.ts";
 
 const httpUrl = z
   .url({ protocol: /^https?$/ })
@@ -12,7 +13,12 @@ const httpUrl = z
   })
   .transform((value) => value.replace(/\/+$/, ""));
 
-export function finalizerFromEnv(pool: Pool, log: Logger, defaultModel?: string): Finalizer {
+export function finalizerFromEnv(
+  pool: Pool,
+  log: Logger,
+  defaultModel?: string,
+  metrics?: OrchestratorMetrics,
+): Finalizer {
   const env = loadEnv({
     NODE_ENV: z.string().optional(),
     ENABLE_DEV_LOGIN: envs.bool(false),
@@ -48,6 +54,7 @@ export function finalizerFromEnv(pool: Pool, log: Logger, defaultModel?: string)
     webUrl: env.WEB_URL,
     enableDevLogin: env.ENABLE_DEV_LOGIN,
     defaultModel,
+    ...(metrics ? { metrics } : {}),
   });
 }
 

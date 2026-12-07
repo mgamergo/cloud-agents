@@ -1,3 +1,5 @@
+export { InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
+
 import { RedisContainer, type StartedRedisContainer } from "@testcontainers/redis";
 import { createRedis, type Redis } from "./streams.ts";
 

@@ -17,10 +17,11 @@ import {
 import type { SandboxProvider } from "@ca/sandbox-provider";
 import { LABELS } from "@ca/sandbox-provider";
 import type { Logger } from "@ca/server-kit";
-import { signRunToken } from "@ca/server-kit";
+import { createMetricsRegistry, signRunToken, withSpan } from "@ca/server-kit";
 import type { OrchestratorConfig } from "./config.ts";
 import { SelfFence } from "./fence.ts";
 import type { Finalizer } from "./finalizer.ts";
+import { createOrchestratorMetrics, type OrchestratorMetrics, type OrchestratorSnapshot } from "./metrics.ts";
 import { listenForRuns } from "./notifications.ts";
 import { reapSandboxes, recoveryAction } from "./recovery.ts";
 
@@ -32,6 +33,7 @@ export type OrchestratorDeps = {
   log: Logger;
   config: OrchestratorConfig;
   finalizer?: Finalizer;
+  metrics?: OrchestratorMetrics;
   now?: () => number;
 };
 
@@ -50,6 +52,7 @@ type Owned = {
  */
 export class Orchestrator {
   private readonly deps: OrchestratorDeps;
+  private readonly metrics: OrchestratorMetrics;
   private readonly owned = new Map<string, Owned>();
   private readonly fence: SelfFence;
   private readonly listener: PostgresListener;
@@ -64,6 +67,9 @@ export class Orchestrator {
 
   constructor(deps: OrchestratorDeps) {
     this.deps = deps;
+    this.metrics =
+      deps.metrics ??
+      createOrchestratorMetrics(createMetricsRegistry("orchestrator"), () => this.metricsSnapshot());
     this.fence = new SelfFence(deps.config.selfFenceMs, deps.now);
     this.listener = listenForRuns(
       deps.databaseUrl,
@@ -82,6 +88,32 @@ export class Orchestrator {
   /** Returns a snapshot of the replica's tracked runs. */
   get ownedRunIds(): string[] {
     return [...this.owned.keys()];
+  }
+
+  /** Whether the Postgres notification listener is live; a readiness signal. */
+  get isListenerSubscribed(): boolean {
+    return this.listener.isSubscribed;
+  }
+
+  /** Whether the self-fence still lets this replica act on leases; a readiness signal. */
+  get isFenceOpen(): boolean {
+    return this.fence.canAct();
+  }
+
+  /** Low-cardinality operational state sampled when Prometheus scrapes. */
+  metricsSnapshot(): OrchestratorSnapshot {
+    const ownedByStatus: Record<string, number> = {};
+    let sandboxSlotsUsed = 0;
+    for (const { status } of this.owned.values()) {
+      ownedByStatus[status] = (ownedByStatus[status] ?? 0) + 1;
+      if (status !== "FINALIZING") sandboxSlotsUsed++;
+    }
+    return {
+      ownedByStatus,
+      sandboxSlotsUsed,
+      activeFinalizers: this.activeFinalizers,
+      fenceOpen: this.fence.canAct(),
+    };
   }
 
   /** Subscribes to run notifications, starts the polling loops, and claims available work. */
@@ -157,6 +189,8 @@ export class Orchestrator {
           statuses,
         );
         if (adopted) {
+          this.metrics.adopted();
+          log.info({ runId: adopted.id, status: adopted.status }, "orchestrator adopted expired run");
           this.owned.set(adopted.id, { ...adopted, destroyed: false, recovering: true });
           if (!this.stopping) void this.reconcile(adopted.id);
           continue;
@@ -172,6 +206,12 @@ export class Orchestrator {
         if (result.kind === "empty") break;
         if (result.kind === "deferred") continue;
         const { run } = result;
+        this.metrics.claimed();
+        this.metrics.observePhase("queue_wait", (Date.now() - run.createdAt.getTime()) / 1000);
+        log.info(
+          { runId: run.id, taskId: run.taskId, model: run.model, attempt: run.attempt },
+          "orchestrator claimed run",
+        );
         this.owned.set(run.id, { sandboxId: null, status: run.status, destroyed: false });
         claimed++;
         if (this.stopping) break;
@@ -193,8 +233,27 @@ export class Orchestrator {
     return claimed;
   }
 
-  private async provision(run: RunRow): Promise<void> {
-    const { pool, provider, config } = this.deps;
+  private provision(run: RunRow): Promise<void> {
+    return withSpan(
+      "orchestrator",
+      "orchestrator.provision",
+      {
+        parentTraceParent: run.traceParent,
+        attributes: { "ca.run_id": run.id, "ca.task_id": run.taskId, "ca.model": run.model ?? "" },
+      },
+      async () => {
+        const started = Date.now();
+        try {
+          await this.provisionSandbox(run, started);
+        } finally {
+          this.metrics.observePhase("provision", (Date.now() - started) / 1000);
+        }
+      },
+    );
+  }
+
+  private async provisionSandbox(run: RunRow, started: number): Promise<void> {
+    const { pool, provider, config, log } = this.deps;
     const { workerId, sandbox, sandboxEnv } = config;
     // Keep the token valid long enough for the sandbox to report a deadline failure.
     const expiresAt = new Date((run.deadlineAt?.getTime() ?? Date.now() + 3600_000) + 5 * 60_000);
@@ -224,7 +283,7 @@ export class Orchestrator {
       }));
     } catch (err) {
       if (!this.canAct()) return;
-      await failRun(pool, {
+      const { run: failed } = await failRun(pool, {
         runId: run.id,
         code: "provision_failed",
         message: err instanceof Error ? err.message : String(err),
@@ -232,9 +291,14 @@ export class Orchestrator {
         requireLiveLease: true,
         from: ["PROVISIONING"],
       });
+      if (failed) this.metrics.terminal("FAILED", "provision_failed");
       return;
     }
 
+    log.info(
+      { runId: run.id, sandboxId, durationMs: Date.now() - started },
+      "orchestrator provisioned sandbox",
+    );
     const owned = this.owned.get(run.id);
     if (owned) owned.sandboxId = sandboxId;
     if (this.canAct()) await saveSandboxId(pool, run.id, workerId, sandboxId);
@@ -285,24 +349,35 @@ export class Orchestrator {
     if (!this.canAct()) return;
 
     if (run.status === "CANCELLING") {
-      const sandboxIds = owned.sandboxId
-        ? [owned.sandboxId]
-        : (await provider.list({ [LABELS.runId]: runId })).map(({ sandboxId }) => sandboxId);
-      for (const id of sandboxIds) {
-        if (!(await stillLeased(pool, runId, workerId)) || !this.canAct()) return;
-        await provider.destroy(id);
-        // Docker can acknowledge a remove that another caller started; wait for absence.
-        if ((await provider.status(id)) !== "missing") return;
-      }
-      if (!this.canAct()) return;
-      await transition(pool, {
-        runId,
-        to: "CANCELLED",
-        from: ["CANCELLING"],
-        workerId,
-        requireLiveLease: true,
-      });
-      this.owned.delete(runId);
+      await withSpan(
+        "orchestrator",
+        "orchestrator.cancel",
+        { parentTraceParent: run.traceParent, attributes: { "ca.run_id": runId } },
+        async () => {
+          const sandboxIds = owned.sandboxId
+            ? [owned.sandboxId]
+            : (await provider.list({ [LABELS.runId]: runId })).map(({ sandboxId }) => sandboxId);
+          for (const id of sandboxIds) {
+            if (!(await stillLeased(pool, runId, workerId)) || !this.canAct()) return;
+            await provider.destroy(id);
+            // Docker can acknowledge a remove that another caller started; wait for absence.
+            if ((await provider.status(id)) !== "missing") return;
+          }
+          if (!this.canAct()) return;
+          const cancelled = await transition(pool, {
+            runId,
+            to: "CANCELLED",
+            from: ["CANCELLING"],
+            workerId,
+            requireLiveLease: true,
+          });
+          if (cancelled) {
+            this.metrics.terminal("CANCELLED", null);
+            log.info({ runId }, "orchestrator cancelled run");
+          }
+          this.owned.delete(runId);
+        },
+      );
     } else if (run.status === "FINALIZING") {
       if (owned.sandboxId) {
         await this.destroyOnce(runId, owned.sandboxId).catch(() => {
@@ -329,6 +404,7 @@ export class Orchestrator {
             action === "lost_worker" ? "the worker stopped during provisioning" : "the sandbox is gone",
         });
         if (result.run) {
+          this.metrics.terminal("FAILED", action);
           this.owned.delete(runId);
           if (sandboxId && this.canAct()) await provider.destroy(sandboxId);
         }
@@ -386,6 +462,7 @@ export class Orchestrator {
     try {
       renewed = await renewLeases(pool, config.workerId, ids, config.leaseSeconds);
     } catch (err) {
+      this.metrics.heartbeatError();
       log.warn({ err }, "orchestrator heartbeat failed");
       return;
     }
@@ -436,6 +513,8 @@ export class Orchestrator {
         reason === "stalled"
           ? { run: await failStalled(pool, id, workerId, stallMinutes), retryRunId: null }
           : await failRun(pool, { runId: id, workerId, requireLiveLease: true, ...failures[reason] });
+      this.metrics.watchdogAction(reason);
+      if (run && isTerminal(run.status)) this.metrics.terminal(run.status, run.errorCode);
       log.info(
         { runId: id, reason, status: run?.status, retryRunId },
         "orchestrator watchdog handled overdue run",
@@ -447,7 +526,14 @@ export class Orchestrator {
   async reapOnce(): Promise<void> {
     if (this.stopping || !this.canAct()) return;
     const { pool, provider, config, log } = this.deps;
-    await reapSandboxes(pool, provider, log, config.orphanGraceMs, () => !this.stopping && this.canAct());
+    await reapSandboxes(
+      pool,
+      provider,
+      log,
+      config.orphanGraceMs,
+      () => !this.stopping && this.canAct(),
+      () => this.metrics.reaped(),
+    );
   }
 
   /** Waits for tracked work and anything it queues to settle. */
