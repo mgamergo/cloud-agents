@@ -138,3 +138,26 @@ it.each(["ambiguous key", "missing kid", "JWKS outage"] as const)(
     }
   },
 );
+
+it("returns the public trace URL template", async () => {
+  const app = Fastify();
+  app.register(cookie);
+  registerAuthRoutes(app, {
+    sessionSecret: "s".repeat(40),
+    cookieSecure: false,
+    enableDevLogin: false,
+    devRepos: [],
+    traceUrlTemplate: "https://traces.example.test/trace/{traceId}",
+  });
+
+  try {
+    const response = await app.inject({ url: "/v1/config" });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({
+      devLoginEnabled: false,
+      traceUrlTemplate: "https://traces.example.test/trace/{traceId}",
+    });
+  } finally {
+    await app.close();
+  }
+});

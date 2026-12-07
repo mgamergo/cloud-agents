@@ -11,6 +11,7 @@ describe("configFromEnv", () => {
       orphanGraceMs: 120_000,
       finalizingMinutes: 5,
       maxFinalizers: 2,
+      adminPort: 9091,
       sandboxEnv: { agentModel: "claude-opus-5-5" },
     });
   });

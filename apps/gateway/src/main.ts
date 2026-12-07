@@ -1,5 +1,14 @@
 import { createPool } from "@ca/db";
-import { createLogger, createRedis, envs, loadEnv, onShutdown, S3BlobStore } from "@ca/server-kit";
+import {
+  createLogger,
+  createMetricsRegistry,
+  createRedis,
+  envs,
+  initTelemetry,
+  loadEnv,
+  onShutdown,
+  S3BlobStore,
+} from "@ca/server-kit";
 import { z } from "zod";
 import { createGateway } from "./gateway.ts";
 
@@ -14,15 +23,19 @@ const env = loadEnv({
   S3_BUCKET: z.string().default("cloud-agents"),
   S3_ACCESS_KEY_ID: z.string().min(1),
   S3_SECRET_ACCESS_KEY: z.string().min(1),
+  ADMIN_TOKEN: z.string().optional(),
 });
 
 const log = createLogger("gateway");
+const telemetry = initTelemetry({ service: "gateway" });
+const metrics = createMetricsRegistry("gateway", { collectDefaults: true });
 const pool = createPool(env.DATABASE_URL, {
   application: "gateway",
   onError: (err) => log.error({ err }, "postgres idle client error"),
 });
 const redis = createRedis(env.REDIS_URL, "gateway");
 const shutdown = onShutdown(log);
+shutdown.add(() => telemetry.shutdown());
 shutdown.add(() => pool.end());
 shutdown.add(() => {
   redis.disconnect();
@@ -36,6 +49,7 @@ const blobs = new S3BlobStore({
   secretAccessKey: env.S3_SECRET_ACCESS_KEY,
 });
 await blobs.ensureBucket();
+metrics.registerPool(pool, "gateway");
 if (shutdown.stopping) process.exit(0);
 const gateway = await createGateway({
   pool,
@@ -44,6 +58,8 @@ const gateway = await createGateway({
   blobs,
   log,
   tokenSecret: env.RUN_TOKEN_SECRET,
+  metrics,
+  adminToken: env.ADMIN_TOKEN || undefined,
 });
 shutdown.add(() => gateway.close());
 if (!shutdown.stopping) {

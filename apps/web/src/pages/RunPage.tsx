@@ -8,13 +8,14 @@ import {
   addTaskRun,
   cancelRun,
   getModels,
+  getPublicConfig,
   getRun,
   getTask,
   isApiStatus,
   requestMessage,
   retryRun,
 } from "../api";
-import { formatCost, formatDuration, formatTokens, relativeTime } from "../format";
+import { formatCost, formatDuration, formatTokens } from "../format";
 import { modelById } from "../lanes/model";
 import { initialState, resolveStatus } from "../stream/reducer";
 import { useRunStream } from "../stream/useRunStream";
@@ -22,6 +23,7 @@ import { Button } from "../ui/Button";
 import { Empty } from "../ui/Empty";
 import { StatusPill } from "../ui/StatusPill";
 import { DiffView } from "./DiffView";
+import { RunDetails, safeTraceUrl } from "./RunDetails";
 import { Transcript } from "./Transcript";
 
 type SideTab = "changes" | "pull-request" | "details";
@@ -99,6 +101,10 @@ function RunDetail({ runId }: { runId: string }) {
     enabled: Boolean(taskId),
   });
   const models = useQuery({ queryKey: ["models"], queryFn: ({ signal }) => getModels(signal) });
+  const publicConfig = useQuery({
+    queryKey: ["public-config"],
+    queryFn: ({ signal }) => getPublicConfig(signal),
+  });
 
   const cancel = useMutation({
     mutationFn: () => cancelRun(runId),
@@ -127,11 +133,29 @@ function RunDetail({ runId }: { runId: string }) {
   const status = resolveStatus(stream.status, run?.status);
   const canCancel = status === "QUEUED" || status === "PROVISIONING" || status === "RUNNING";
   const terminal = status !== undefined && isTerminal(status);
-  const usage = stream.usage === initialState.usage ? run : stream.usage;
   const defaultModelId = models.data?.configuredDefault;
+  const hasStreamUsage = stream.usage !== initialState.usage;
+  const usage =
+    terminal && run
+      ? run
+      : hasStreamUsage && run
+        ? {
+            inputTokens: Math.max(run.inputTokens, stream.usage.inputTokens),
+            outputTokens: Math.max(run.outputTokens, stream.usage.outputTokens),
+            cacheReadTokens: Math.max(run.cacheReadTokens, stream.usage.cacheReadTokens),
+            cacheWriteTokens: Math.max(run.cacheWriteTokens, stream.usage.cacheWriteTokens),
+          }
+        : hasStreamUsage
+          ? stream.usage
+          : run;
   const cost =
-    stream.usage === initialState.usage ? run?.costUsd : costUsd(stream.usage, run?.model, defaultModelId);
+    terminal && run
+      ? run.costUsd
+      : usage
+        ? Math.max(run?.costUsd ?? 0, costUsd(usage, run?.model, defaultModelId))
+        : undefined;
   const model = modelById(models.data?.items, run?.model);
+  const traceUrl = run?.traceId ? safeTraceUrl(publicConfig.data?.traceUrlTemplate, run.traceId) : null;
 
   return (
     <div className="run-page">
@@ -257,32 +281,13 @@ function RunDetail({ runId }: { runId: string }) {
                   </div>
                 )}
                 {sideTab === "details" && (
-                  <dl className="price-list details-list">
-                    <span>
-                      <b>{run.attempt}</b>attempt
-                    </span>
-                    <span>
-                      <b>{model?.label ?? "Default"}</b>model
-                    </span>
-                    <span>
-                      <b>{relativeTime(run.createdAt)}</b>created
-                    </span>
-                    <span>
-                      <b>{formatCost(run.costUsd)}</b>cost
-                    </span>
-                    <span>
-                      <b>{formatTokens(run.inputTokens)}</b>input tokens
-                    </span>
-                    <span>
-                      <b>{formatTokens(run.outputTokens)}</b>output tokens
-                    </span>
-                    <span>
-                      <b>{run.baseSha?.slice(0, 8) ?? "—"}</b>base commit
-                    </span>
-                    <span>
-                      <b>{run.errorCode ?? "—"}</b>error
-                    </span>
-                  </dl>
+                  <RunDetails
+                    run={run}
+                    usage={usage}
+                    cost={cost}
+                    modelLabel={model?.label ?? "Default"}
+                    traceUrl={traceUrl}
+                  />
                 )}
               </div>
             </aside>

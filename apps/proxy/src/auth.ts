@@ -10,6 +10,8 @@ export type RunContext = {
   repo: string;
   tokenBudget: number;
   usedTokens: number;
+  traceParent: string | null;
+  model: string | null;
 };
 
 /** Verifies the run token and loads the run with its repository. Null for a bad token or a missing run. */
@@ -29,7 +31,8 @@ export async function authorizeRun(
   onVerified?.(runId);
   const { rows } = await pool.query<RunContext>(
     `SELECT r.id AS "runId", r.status, t.repo_full_name AS repo,
-            r.token_budget AS "tokenBudget", (r.input_tokens + r.output_tokens) AS "usedTokens"
+            r.token_budget AS "tokenBudget", (r.input_tokens + r.output_tokens) AS "usedTokens",
+            r.trace_parent AS "traceParent", r.model
        FROM runs r JOIN tasks t ON t.id = r.task_id WHERE r.id = $1`,
     [runId],
   );

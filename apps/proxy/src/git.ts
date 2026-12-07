@@ -5,9 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { authorizeRun } from "./auth.ts";
+import { SpanKind, withSpan } from "@ca/server-kit";
+import { authorizeRun, type RunContext } from "./auth.ts";
 import { MAX_GIT_BODY_BYTES, refuseOversizedBody, refuseStagingBudget, type stagingBudget } from "./body.ts";
-import type { ProxyDeps } from "./proxy.ts";
+import { statusClass } from "./metrics.ts";
+import type { ProxyRouteDeps } from "./proxy.ts";
 
 const GIT_PATH = /^\/git\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/(info\/refs|git-upload-pack)$/;
 const REQUEST_HEADERS = ["content-type", "content-encoding", "accept", "git-protocol", "user-agent"];
@@ -33,36 +35,36 @@ function respond(res: ServerResponse, status: number, message: string): void {
 async function authorizeRepo(
   req: IncomingMessage,
   res: ServerResponse,
-  deps: ProxyDeps,
+  deps: ProxyRouteDeps,
   repo: string,
-): Promise<boolean> {
-  if (res.destroyed) return false;
+): Promise<RunContext | null> {
+  if (res.destroyed) return null;
   const run = await authorizeRun(deps.pool, deps.config.runTokenSecret, req.headers);
   if (!run) {
     res.setHeader("WWW-Authenticate", 'Basic realm="cloud-agents"');
     respond(res, 401, "invalid run token");
-    return false;
+    return null;
   }
   if (run.status !== "PROVISIONING" && run.status !== "RUNNING") {
     respond(res, 403, `run is ${run.status}`);
-    return false;
+    return null;
   }
   // Failing the run is left to /llm, the agent's next model call.
   if (run.usedTokens >= run.tokenBudget) {
     respond(res, 403, "token budget exhausted");
-    return false;
+    return null;
   }
   if (repo !== run.repo) {
     respond(res, 403, "this run cannot read that repository");
-    return false;
+    return null;
   }
-  return true;
+  return run;
 }
 
 async function forwardGit(
   req: IncomingMessage,
   res: ServerResponse,
-  config: ProxyDeps["config"],
+  config: ProxyRouteDeps["config"],
   upstreamPath: string,
   body?: ReadStream,
 ): Promise<void> {
@@ -108,40 +110,21 @@ async function forwardGit(
   }
 }
 
-/** Forwards Git smart-HTTP reads for the run's repository using the proxy's upstream credentials. */
-export async function handleGit(
+async function forwardStagedGit(
   req: IncomingMessage,
   res: ServerResponse,
-  deps: ProxyDeps,
-  path: string,
+  deps: ProxyRouteDeps,
+  repoFullName: string,
+  upstreamPath: string,
   reserve: ReturnType<typeof stagingBudget>,
 ): Promise<void> {
-  const query = req.url?.slice(path.length) ?? "";
-  const push = "git-receive-pack";
-  if (
-    path.includes(push) ||
-    query.includes(push) ||
-    [...new URLSearchParams(query)].some(([name, value]) => name.includes(push) || value.includes(push))
-  ) {
-    return respond(res, 403, "push is not allowed");
-  }
-  const [, owner, repo, service] = GIT_PATH.exec(path) ?? [];
-  if (!owner || owner === "." || owner === ".." || !repo || !service) return respond(res, 404, "not found");
-  const method = service === "info/refs" ? "GET" : "POST";
-  if (req.method !== method) return respond(res, 405, "method not allowed");
-  if (service === "info/refs" && query !== "?service=git-upload-pack") {
-    return respond(res, 400, "invalid git service");
-  }
-
-  const repoFullName = `${owner}/${repo}`;
-  if (!(await authorizeRepo(req, res, deps, repoFullName))) return;
-  const upstreamPath = `/${repoFullName}.git/${service}${query}`;
-  if (method === "GET") return forwardGit(req, res, deps.config, upstreamPath);
-
   if (Number(req.headers["content-length"]) > MAX_GIT_BODY_BYTES) return refuseOversizedBody(req, res);
   // Stage the upload without buffering it in memory so authorization can be checked before sending any bytes.
   const release = reserve();
-  if (!release) return refuseStagingBudget(req, res);
+  if (!release) {
+    deps.proxyMetrics.stagingRejected.inc({ kind: "git" });
+    return refuseStagingBudget(req, res);
+  }
   let dir: string | undefined;
   try {
     dir = await mkdtemp(join(tmpdir(), "ca-git-upload-"));
@@ -161,4 +144,71 @@ export async function handleGit(
     }
   }
   await refuseOversizedBody(req, res);
+}
+
+/** Forwards Git smart-HTTP reads for the run's repository using the proxy's upstream credentials. */
+export async function handleGit(
+  req: IncomingMessage,
+  res: ServerResponse,
+  deps: ProxyRouteDeps,
+  path: string,
+  reserve: ReturnType<typeof stagingBudget>,
+): Promise<void> {
+  const startedAt = performance.now();
+  const query = req.url?.slice(path.length) ?? "";
+  const push = "git-receive-pack";
+  if (
+    path.includes(push) ||
+    query.includes(push) ||
+    [...new URLSearchParams(query)].some(([name, value]) => name.includes(push) || value.includes(push))
+  ) {
+    return respond(res, 403, "push is not allowed");
+  }
+  const [, owner, repo, service] = GIT_PATH.exec(path) ?? [];
+  if (
+    !owner ||
+    owner === "." ||
+    owner === ".." ||
+    !repo ||
+    (service !== "info/refs" && service !== "git-upload-pack")
+  ) {
+    return respond(res, 404, "not found");
+  }
+  const method = service === "info/refs" ? "GET" : "POST";
+  if (req.method !== method) return respond(res, 405, "method not allowed");
+  if (service === "info/refs" && query !== "?service=git-upload-pack") {
+    return respond(res, 400, "invalid git service");
+  }
+
+  const repoFullName = `${owner}/${repo}`;
+  const run = await authorizeRepo(req, res, deps, repoFullName);
+  if (!run) return;
+  const upstreamPath = `/${repoFullName}.git/${service}${query}`;
+  await withSpan(
+    "proxy",
+    "proxy.git",
+    {
+      parentTraceParent: run.traceParent,
+      kind: SpanKind.CLIENT,
+      attributes: { "ca.run_id": run.runId, "ca.repo": repoFullName, "ca.git_service": service },
+    },
+    async (span) => {
+      try {
+        if (method === "GET") await forwardGit(req, res, deps.config, upstreamPath);
+        else await forwardStagedGit(req, res, deps, repoFullName, upstreamPath, reserve);
+      } catch (err) {
+        if (!res.headersSent) res.statusCode = 502;
+        throw err;
+      } finally {
+        const durationMs = performance.now() - startedAt;
+        deps.proxyMetrics.gitRequests.inc({ service, status_class: statusClass(res.statusCode) });
+        deps.proxyMetrics.gitDuration.observe({ service }, durationMs / 1000);
+        span.setAttribute("http.response.status_code", res.statusCode);
+        deps.log.info(
+          { runId: run.runId, repo: repoFullName, service, status: res.statusCode, durationMs },
+          "proxy git request completed",
+        );
+      }
+    },
+  );
 }

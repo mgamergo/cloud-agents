@@ -122,6 +122,10 @@ export class RunTailer {
     this.loop = this.read();
   }
 
+  get watchedRunCount(): number {
+    return this.subs.size;
+  }
+
   latestSeq(runId: string): Promise<number> {
     return lastStreamSeq(this.backlogRedis, runId);
   }

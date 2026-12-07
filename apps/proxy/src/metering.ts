@@ -23,6 +23,7 @@ const messageSchema = z.object({ usage: usageSchema.nullish() });
 const eventSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("message_start"), message: messageSchema }),
   z.object({ type: z.literal("message_delta"), usage: usageSchema.nullish() }),
+  z.object({ type: z.literal("content_block_delta") }),
 ]);
 
 function mergeCount(value: number | null | undefined, previous?: number): number {
@@ -46,6 +47,11 @@ export class SseUsageMeter {
   // An overlong line is ignored through its next newline. Forwarding and past usage are unaffected.
   #partial: string | null = "";
   #usage = mergeUsage();
+  #onFirstContent: (() => void) | undefined;
+
+  constructor(onFirstContent?: () => void) {
+    this.#onFirstContent = onFirstContent;
+  }
 
   /** Accepts the next decoded chunk, including any partial SSE lines. */
   push(chunk: string): void {
@@ -72,6 +78,12 @@ export class SseUsageMeter {
       }
       const event = eventSchema.safeParse(data);
       if (!event.success) continue;
+      if (event.data.type === "content_block_delta") {
+        const cb = this.#onFirstContent;
+        this.#onFirstContent = undefined;
+        cb?.();
+        continue;
+      }
       this.#usage =
         event.data.type === "message_start"
           ? mergeUsage(event.data.message.usage)

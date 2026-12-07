@@ -104,18 +104,34 @@ export function createRunTraceParent(attributes?: Attributes): { traceParent: st
 export async function withSpan<T>(
   tracerName: string,
   spanName: string,
-  opts: { parentTraceParent?: string | null; attributes?: Attributes; kind?: SpanKind },
+  opts: {
+    parentTraceParent?: string | null;
+    linkTraceParents?: readonly (string | null | undefined)[];
+    attributes?: Attributes;
+    kind?: SpanKind;
+  },
   fn: (span: Span) => Promise<T> | T,
 ): Promise<T> {
   const parentContext =
     opts.parentTraceParent && parseTraceId(opts.parentTraceParent)
       ? contextFromTraceParent(opts.parentTraceParent)
       : context.active();
+  const links: Link[] = [];
+  if (opts.linkTraceParents) {
+    const seen = new Set<string>();
+    for (const tp of opts.linkTraceParents) {
+      if (!tp || seen.has(tp) || !parseTraceId(tp)) continue;
+      seen.add(tp);
+      const sc = trace.getSpanContext(contextFromTraceParent(tp));
+      if (sc && isSpanContextValid(sc)) links.push({ context: sc });
+    }
+  }
   return trace.getTracer(tracerName).startActiveSpan(
     spanName,
     {
       kind: opts.kind ?? SpanKind.INTERNAL,
       ...(opts.attributes ? { attributes: opts.attributes } : {}),
+      ...(links.length > 0 ? { links } : {}),
     },
     parentContext,
     async (span) => {

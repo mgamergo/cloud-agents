@@ -22,6 +22,7 @@ export type ProxyConfig = {
   gitUpstreamToken: string | undefined;
   modelStagingBytes: number;
   gitStagingBytes: number;
+  adminToken?: string | undefined;
 };
 
 /** Validates proxy settings before the server starts listening. */
@@ -40,6 +41,7 @@ export function configFromEnv(env?: NodeJS.ProcessEnv): ProxyConfig {
         .int(DEFAULT_MODEL_STAGING_MB)
         .pipe(z.number().min(MODEL_STAGING_PER_REQUEST / MIB)),
       PROXY_GIT_STAGING_MB: envs.int(DEFAULT_GIT_STAGING_MB).pipe(z.number().min(MAX_GIT_BODY_BYTES / MIB)),
+      ADMIN_TOKEN: z.string().optional(),
     },
     env,
   );
@@ -66,5 +68,6 @@ export function configFromEnv(env?: NodeJS.ProcessEnv): ProxyConfig {
     gitUpstreamToken: values.GIT_UPSTREAM_TOKEN,
     modelStagingBytes: values.PROXY_MODEL_STAGING_MB * MIB,
     gitStagingBytes: values.PROXY_GIT_STAGING_MB * MIB,
+    adminToken: values.ADMIN_TOKEN || undefined,
   };
 }

@@ -1,4 +1,4 @@
-import { collectDefaultMetrics, Gauge, Registry } from "prom-client";
+import { Counter, collectDefaultMetrics, Gauge, Registry } from "prom-client";
 
 export type PoolStatsSource = {
   readonly totalCount: number;
@@ -12,6 +12,15 @@ export type MetricsRegistry = {
   metrics(): Promise<string>;
   registerPool(pool: PoolStatsSource, poolName: string): void;
 };
+
+export function createTerminalRunCounter(metrics: MetricsRegistry): Counter<"status" | "error_code"> {
+  return new Counter({
+    name: "ca_runs_terminal_total",
+    help: "Runs reaching a terminal status",
+    labelNames: ["status", "error_code"] as const,
+    registers: [metrics.registry],
+  });
+}
 
 export function createMetricsRegistry(
   service: string,

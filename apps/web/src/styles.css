@@ -268,3 +268,6 @@ label { font-weight: 650; font-size: 13px; }
 .transcript-summary ul { margin: 8px 0 0; padding-left: 18px; }
 .draft-caret { display: inline-block; width: 7px; height: 1em; margin-left: 2px; vertical-align: text-bottom; background: var(--action); }
 .details-list { grid-template-columns: 1fr 1fr; }
+.budget-usage { grid-column: 1 / -1; }
+.budget-bar { display: block; height: 5px; margin-top: 5px; overflow: hidden; border-radius: 999px; background: var(--surface-2); }
+.budget-bar > span { display: block; height: 100%; border-radius: inherit; background: var(--action); }

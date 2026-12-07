@@ -1,7 +1,21 @@
+import { performance } from "node:perf_hooks";
 import { setTimeout } from "node:timers/promises";
 import type { RunEvent } from "@ca/contracts";
 import type { Pool } from "@ca/db";
-import { keys, type Logger, PERSIST_DLQ, PERSIST_GROUP, parseEntry, type Redis } from "@ca/server-kit";
+import {
+  createMetricsRegistry,
+  keys,
+  type Logger,
+  type MetricsRegistry,
+  PERSIST_DLQ,
+  PERSIST_GROUP,
+  parseEntry,
+  parseEntryTraceParent,
+  type Redis,
+  SpanKind,
+  withSpan,
+} from "@ca/server-kit";
+import { createPersistorMetrics, type PersistorMetrics } from "./metrics.ts";
 
 /** Controls Redis batch sizes, reclaim timing, and the delivery limit. */
 export type PersistorOptions = {
@@ -28,6 +42,7 @@ export type PersistorDeps = {
   log: Logger;
   consumer: string;
   options?: Partial<PersistorOptions>;
+  metrics?: MetricsRegistry;
 };
 
 type StreamEntry = { id: string; fields: string[] };
@@ -70,7 +85,9 @@ export class Persistor {
   private readonly log: Logger;
   private readonly consumer: string;
   private readonly options: PersistorOptions;
+  private readonly metrics: PersistorMetrics;
   private readonly claimCursors = new Map<string, string>();
+  private running = false;
 
   constructor(deps: PersistorDeps) {
     this.redis = deps.redis;
@@ -78,6 +95,11 @@ export class Persistor {
     this.log = deps.log;
     this.consumer = deps.consumer;
     this.options = { ...DEFAULT_OPTIONS, ...deps.options };
+    this.metrics = createPersistorMetrics(deps.metrics ?? createMetricsRegistry("persistor"));
+  }
+
+  get isRunning(): boolean {
+    return this.running;
   }
 
   /** Creates the consumer group on every shard, including any existing backlog. */
@@ -133,31 +155,44 @@ export class Persistor {
       this.claimCursors.set(stream, typeof cursor === "string" ? cursor : "0-0");
       const entries = parseEntries(claimed);
       if (entries.length === 0) continue;
+      this.metrics.reclaimed.inc(entries.length);
       await this.handle(stream, entries, true);
       count += entries.length;
     }
+    await this.refreshPendingMetrics();
     return count;
   }
 
   /** Reclaims pending work at startup, then consumes new and idle entries until aborted. */
   async run(signal: AbortSignal): Promise<void> {
+    if (signal.aborted) return;
+    this.running = true;
+    const stop = () => {
+      this.running = false;
+    };
+    signal.addEventListener("abort", stop, { once: true });
     try {
-      await this.reclaimOnce();
-    } catch (err) {
-      await this.backoff(err);
-    }
-
-    let lastReclaim = Date.now();
-    while (!signal.aborted) {
       try {
-        await this.readOnce();
-        if (!signal.aborted && Date.now() - lastReclaim >= this.options.claimEveryMs) {
-          await this.reclaimOnce();
-          lastReclaim = Date.now();
-        }
+        await this.reclaimOnce();
       } catch (err) {
         await this.backoff(err);
       }
+
+      let lastReclaim = Date.now();
+      while (!signal.aborted) {
+        try {
+          await this.readOnce();
+          if (!signal.aborted && Date.now() - lastReclaim >= this.options.claimEveryMs) {
+            await this.reclaimOnce();
+            lastReclaim = Date.now();
+          }
+        } catch (err) {
+          await this.backoff(err);
+        }
+      }
+    } finally {
+      signal.removeEventListener("abort", stop);
+      this.running = false;
     }
   }
 
@@ -172,6 +207,7 @@ export class Persistor {
    * batch instead: counting deliveries during a database outage would dead-letter healthy events.
    */
   private async handle(stream: string, entries: StreamEntry[], checkDeliveries: boolean): Promise<void> {
+    this.metrics.batchSize.observe(entries.length);
     const valid: ParsedEntry[] = [];
     const poison: PoisonEntry[] = [];
     for (const entry of entries) {
@@ -182,6 +218,7 @@ export class Persistor {
 
     const { acked, rejected } =
       valid.length > 0 ? await this.insertEvents(stream, valid) : { acked: [], rejected: [] };
+    this.metrics.eventsPersisted.inc(acked.length);
     if (checkDeliveries && rejected.length > 0) {
       const counts = await this.deliveryCounts(stream, rejected);
       for (const entry of rejected) {
@@ -206,6 +243,7 @@ export class Persistor {
         "data",
         data,
       );
+      this.metrics.dlq.inc({ reason });
       this.log.error({ stream, id: entry.id, reason }, "event sent to dead-letter stream");
       ids.push(entry.id);
     }
@@ -218,6 +256,20 @@ export class Persistor {
       .exec();
     const failed = results?.find(([err]) => err);
     if (!results || failed) throw failed?.[0] ?? new Error("redis transaction aborted");
+  }
+
+  private async refreshPendingMetrics(): Promise<void> {
+    await Promise.all(
+      keys.allPersist().map(async (stream) => {
+        try {
+          const reply: unknown = await this.redis.xpending(stream, PERSIST_GROUP);
+          const pending = isArray(reply) && typeof reply[0] === "number" ? reply[0] : 0;
+          this.metrics.pendingEntries.set({ stream }, pending);
+        } catch (err) {
+          this.log.debug({ err, stream }, "pending metric refresh failed");
+        }
+      }),
+    );
   }
 
   private async deliveryCounts(stream: string, entries: StreamEntry[]): Promise<Map<string, number>> {
@@ -245,6 +297,28 @@ export class Persistor {
 
   /** Returns the ids that are safely stored, and the entries Postgres rejected as bad data. */
   private async insertEvents(
+    stream: string,
+    entries: ParsedEntry[],
+  ): Promise<{ acked: string[]; rejected: StreamEntry[] }> {
+    const started = performance.now();
+    const linkTraceParents = entries.map(({ entry }) => parseEntryTraceParent(entry.fields));
+    try {
+      return await withSpan(
+        "persistor",
+        "persistor.insert_batch",
+        {
+          kind: SpanKind.CONSUMER,
+          linkTraceParents,
+          attributes: { "ca.stream": stream, "ca.batch_size": entries.length },
+        },
+        () => this.insertEventsTimed(stream, entries),
+      );
+    } finally {
+      this.metrics.insertDuration.observe((performance.now() - started) / 1000);
+    }
+  }
+
+  private async insertEventsTimed(
     stream: string,
     entries: ParsedEntry[],
   ): Promise<{ acked: string[]; rejected: StreamEntry[] }> {
@@ -283,9 +357,11 @@ export class Persistor {
            ON CONFLICT (run_id, seq) DO NOTHING`,
           [event.runId, event.seq, event.type, JSON.stringify(event.payload), event.ts],
         );
+        this.metrics.fallbackInserts.inc({ outcome: "acked" });
         acked.push(entry.id);
       } catch (err) {
         if (!isDataError(err)) throw err;
+        this.metrics.fallbackInserts.inc({ outcome: "rejected" });
         this.log.warn(
           { err, stream, id: entry.id },
           "event rejected by Postgres; leaving it pending for redelivery",

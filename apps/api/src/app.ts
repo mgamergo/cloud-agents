@@ -1,6 +1,13 @@
 import type { ModelCatalogEntry } from "@ca/contracts";
 import type { Pool } from "@ca/db";
-import type { BlobStore, Logger, Redis } from "@ca/server-kit";
+import {
+  type BlobStore,
+  createMetricsRegistry,
+  evaluateReadiness,
+  type Logger,
+  type MetricsRegistry,
+  type Redis,
+} from "@ca/server-kit";
 import cookie from "@fastify/cookie";
 import Fastify, { type FastifyBaseLogger, type FastifyInstance } from "fastify";
 import { ZodError } from "zod";
@@ -14,6 +21,7 @@ import {
 } from "./limits.ts";
 import { StatusBus } from "./live/status-bus.ts";
 import { RunTailer } from "./live/tailer.ts";
+import { createApiMetrics, instrumentHttpRequests } from "./metrics.ts";
 import type { OidcConfig } from "./oidc.ts";
 import { registerAuthRoutes } from "./routes/auth.ts";
 import { registerRunRoutes } from "./routes/runs.ts";
@@ -31,6 +39,7 @@ export type ApiConfig = {
   agentModel?: string;
   agentModels?: readonly ModelCatalogEntry[];
   devRepos: { fullName: string; installationId: number; defaultBranch: string }[];
+  traceUrlTemplate?: string;
 };
 
 /** Infrastructure used by the API and supplied by its entry point or test harness. */
@@ -42,6 +51,7 @@ export type ApiDeps = {
   blobs: BlobStore;
   log: Logger;
   config: ApiConfig;
+  metrics?: MetricsRegistry;
 };
 
 /** Builds the Fastify app without listening, so tests can use app.inject(). */
@@ -83,31 +93,52 @@ export async function buildApp(deps: ApiDeps): Promise<FastifyInstance> {
     return sendError(reply, "internal", "internal error");
   });
   app.setNotFoundHandler((_request, reply) => sendError(reply, "not_found", "route not found"));
-  app.get("/healthz", async () => ({ ok: true }));
 
+  const metricsRegistry = deps.metrics ?? createMetricsRegistry("api");
   const tailer = new RunTailer(deps.tailerRedis, deps.log);
   const bus = new StatusBus(deps.databaseUrl, deps.log);
+  const metrics = createApiMetrics(metricsRegistry, { watchedRunCount: () => tailer.watchedRunCount });
+  bus.onReconnect(() => metrics.statusBusReconnects.inc());
   app.addHook("onClose", async () => {
     await tailer.stop();
     await bus.stop();
   });
+
+  instrumentHttpRequests(app, metrics);
+
+  app.get("/healthz", async () => ({ ok: true }));
+  app.get("/readyz", async (_request, reply) => {
+    const readiness = await evaluateReadiness([
+      { name: "postgres", check: () => deps.pool.query("SELECT 1").then(() => true) },
+      { name: "redis", check: async () => (await deps.redis.ping()) === "PONG" },
+      { name: "statusBus", check: () => bus.isSubscribed },
+    ]);
+    return reply.code(readiness.ok ? 200 : 503).send(readiness);
+  });
+  app.get("/metrics", async (_request, reply) =>
+    reply.type(metricsRegistry.contentType).send(await metricsRegistry.metrics()),
+  );
+
   const limitWrite = writeLimiter(deps.config.writesPerMinute ?? DEFAULT_WRITES_PER_MINUTE);
-  registerAuthRoutes(app, deps.config, limitWrite);
+  registerAuthRoutes(app, deps.config, limitWrite, metrics);
   app.register(async (protectedApp) => {
     protectedApp.addHook("onRequest", requireUser(deps.config.sessionSecret));
     protectedApp.addHook("onRequest", async (request, reply) => {
       if (request.method === "POST" && request.routeOptions.url === "/v1/runs/:id/cancel") return;
       if (["POST", "PUT", "PATCH", "DELETE"].includes(request.method)) {
-        return refuseLimitedWrite(reply, limitWrite, authenticatedUser(request).id);
+        return refuseLimitedWrite(reply, limitWrite, authenticatedUser(request).id, () =>
+          metrics.rateLimited.inc({ kind: "write" }),
+        );
       }
     });
     registerTaskRoutes(protectedApp, deps);
-    registerRunRoutes(protectedApp, deps);
+    registerRunRoutes(protectedApp, deps, metrics);
     registerStreamRoutes(protectedApp, {
       pool: deps.pool,
       tailer,
       bus,
       perOwner: deps.config.ssePerOwner ?? DEFAULT_SSE_PER_OWNER,
+      metrics,
     });
   });
   await app.ready();

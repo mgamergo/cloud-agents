@@ -35,6 +35,7 @@ export type OrchestratorConfig = {
   orphanGraceMs: number;
   finalizingMinutes: number;
   maxFinalizers: number;
+  adminPort: number;
 };
 
 function positiveInt(fallback: number) {
@@ -78,6 +79,7 @@ export function configFromEnv(env?: NodeJS.ProcessEnv): OrchestratorConfig {
       ORPHAN_GRACE_MS: positiveInt(120_000),
       FINALIZING_MINUTES: positiveInt(5),
       MAX_FINALIZERS: positiveInt(2),
+      ADMIN_PORT: envs.port(9091),
     },
     env,
   );
@@ -122,5 +124,6 @@ export function configFromEnv(env?: NodeJS.ProcessEnv): OrchestratorConfig {
     orphanGraceMs: values.ORPHAN_GRACE_MS,
     finalizingMinutes: values.FINALIZING_MINUTES,
     maxFinalizers: values.MAX_FINALIZERS,
+    adminPort: values.ADMIN_PORT,
   };
 }

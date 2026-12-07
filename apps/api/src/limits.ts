@@ -30,9 +30,15 @@ export function writeLimiter(limit: number, now = () => performance.now()) {
 
 export type WriteLimiter = ReturnType<typeof writeLimiter>;
 
-export function refuseLimitedWrite(reply: FastifyReply, limiter: WriteLimiter, ownerId: string) {
+export function refuseLimitedWrite(
+  reply: FastifyReply,
+  limiter: WriteLimiter,
+  ownerId: string,
+  onLimited?: () => void,
+) {
   const retryAfter = limiter(ownerId);
   if (retryAfter === undefined) return;
+  onLimited?.();
   return sendError(reply.header("Retry-After", retryAfter), "rate_limited", "too many write requests");
 }
 

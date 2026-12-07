@@ -10,6 +10,7 @@ import type { SseChannel } from "../live/sse.ts";
 import { openSse } from "../live/sse.ts";
 import type { StatusBus, StatusListener } from "../live/status-bus.ts";
 import type { RunTailer } from "../live/tailer.ts";
+import type { ApiMetrics } from "../metrics.ts";
 import { eventsPage, getOwnedRun, getTask } from "../queries.ts";
 
 const RunParams = z.object({ id: z.uuid() });
@@ -18,7 +19,7 @@ const IDLE_MS = 1500;
 const TERMINAL_WAIT_MS = 30_000;
 const DASHBOARD_TERMINAL_LIMIT = 10_000;
 
-type StreamDeps = { pool: Pool; tailer: RunTailer; bus: StatusBus; perOwner: number };
+type StreamDeps = { pool: Pool; tailer: RunTailer; bus: StatusBus; perOwner: number; metrics?: ApiMetrics };
 
 export function watchStatuses({
   channel,
@@ -88,7 +89,7 @@ export function watchStatuses({
 
 export function registerStreamRoutes(
   app: FastifyInstance,
-  { pool, tailer, bus, perOwner }: StreamDeps,
+  { pool, tailer, bus, perOwner, metrics }: StreamDeps,
 ): void {
   const acquire = connectionLimiter(perOwner);
   const channels = new Set<SseChannel>();
@@ -99,7 +100,12 @@ export function registerStreamRoutes(
     await Promise.all(Array.from(channels, (channel) => channel.shutdown()));
   });
 
-  function openChannel(reply: FastifyReply, request: FastifyRequest, release: () => void): SseChannel {
+  function openChannel(
+    reply: FastifyReply,
+    request: FastifyRequest,
+    release: () => void,
+    kind: "run" | "task" | "dashboard",
+  ): SseChannel {
     let channel: SseChannel;
     try {
       channel = openSse(reply, request);
@@ -107,8 +113,10 @@ export function registerStreamRoutes(
       release();
       throw err;
     }
+    metrics?.sseConnections.inc({ kind });
     channels.add(channel);
     void channel.finished.then(() => {
+      metrics?.sseConnections.dec({ kind });
       channels.delete(channel);
       release();
     });
@@ -134,10 +142,15 @@ export function registerStreamRoutes(
         : StreamQuery.parse(request.query).after;
 
     const release = acquire(ownerId);
-    if (!release)
+    if (!release) {
+      metrics?.rateLimited.inc({ kind: "sse" });
       return sendError(reply.header("Retry-After", 3), "rate_limited", "too many open event streams");
-    const channel = openChannel(reply, request, release);
-    const sub = tailer.watch(run.id, last, () => channel.abort());
+    }
+    const channel = openChannel(reply, request, release, "run");
+    const sub = tailer.watch(run.id, last, () => {
+      metrics?.tailerOverflows.inc();
+      channel.abort();
+    });
     let latestStatus = run.status;
     let terminalDeadline = isTerminal(run.status) ? Date.now() + TERMINAL_WAIT_MS : undefined;
     let replaying = true;
@@ -277,9 +290,11 @@ export function registerStreamRoutes(
     if (!task) return sendError(reply, "not_found", "task not found");
 
     const release = acquire(ownerId);
-    if (!release)
+    if (!release) {
+      metrics?.rateLimited.inc({ kind: "sse" });
       return sendError(reply.header("Retry-After", 3), "rate_limited", "too many open event streams");
-    const channel = openChannel(reply, request, release);
+    }
+    const channel = openChannel(reply, request, release, "task");
     const expiry = setTimeout(channel.close, Math.max(0, expiresAt - Date.now())).unref();
     const subscriptions = new Map<string, ReturnType<RunTailer["watch"]>>();
     const pumping = new Set<string>();
@@ -297,7 +312,10 @@ export function registerStreamRoutes(
     };
 
     async function pump(runId: string): Promise<void> {
-      const sub = tailer.watch(runId, 0, () => channel.abort());
+      const sub = tailer.watch(runId, 0, () => {
+        metrics?.tailerOverflows.inc();
+        channel.abort();
+      });
       subscriptions.set(runId, sub);
       const history: RunEvent[] = [];
       let after: number | null = 0;
@@ -351,9 +369,11 @@ export function registerStreamRoutes(
     const sentStatuses = new Map<string, RunStatus>();
     let terminalCount = 0;
     const release = acquire(ownerId);
-    if (!release)
+    if (!release) {
+      metrics?.rateLimited.inc({ kind: "sse" });
       return sendError(reply.header("Retry-After", 3), "rate_limited", "too many open event streams");
-    const channel = openChannel(reply, request, release);
+    }
+    const channel = openChannel(reply, request, release, "dashboard");
     const expiry = setTimeout(channel.close, Math.max(0, expiresAt - Date.now())).unref();
     channel.onClose(() => clearTimeout(expiry));
 

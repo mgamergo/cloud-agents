@@ -5,13 +5,15 @@ import type { ApiConfig } from "../app.ts";
 import { authenticatedUser, requireUser, SESSION_COOKIE, SESSION_MAX_AGE, signSession } from "../auth.ts";
 import { sendError } from "../errors.ts";
 import { refuseLimitedWrite, type WriteLimiter } from "../limits.ts";
+import type { ApiMetrics } from "../metrics.ts";
 import { oidcVerifier } from "../oidc.ts";
 
 /** Registers sign-in, logout, and current-user routes. */
 export function registerAuthRoutes(
   app: FastifyInstance,
-  { sessionSecret, cookieSecure, enableDevLogin, oidc }: ApiConfig,
+  { sessionSecret, cookieSecure, enableDevLogin, oidc, traceUrlTemplate }: ApiConfig,
   limitWrite?: WriteLimiter,
+  metrics?: ApiMetrics,
 ): void {
   const cookieOptions: CookieSerializeOptions = {
     httpOnly: true,
@@ -21,7 +23,12 @@ export function registerAuthRoutes(
   };
 
   async function login(reply: FastifyReply, user: Me) {
-    if (limitWrite && refuseLimitedWrite(reply, limitWrite, user.id)) return reply;
+    if (
+      limitWrite &&
+      refuseLimitedWrite(reply, limitWrite, user.id, () => metrics?.rateLimited.inc({ kind: "write" }))
+    ) {
+      return reply;
+    }
     const token = await signSession(sessionSecret, user);
     return reply
       .header("Cache-Control", "no-store")
@@ -29,7 +36,13 @@ export function registerAuthRoutes(
       .send(user);
   }
 
-  app.get("/v1/config", async (): Promise<PublicConfig> => ({ devLoginEnabled: enableDevLogin }));
+  app.get(
+    "/v1/config",
+    async (): Promise<PublicConfig> => ({
+      devLoginEnabled: enableDevLogin,
+      traceUrlTemplate: traceUrlTemplate ?? null,
+    }),
+  );
 
   if (oidc) {
     const verify = oidcVerifier(oidc);

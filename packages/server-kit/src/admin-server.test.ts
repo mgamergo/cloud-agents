@@ -1,9 +1,11 @@
+import type { IncomingMessage } from "node:http";
 import { Writable } from "node:stream";
 import { describe, expect, it } from "vitest";
 import {
   type AdminServer,
   createAdminServer,
   evaluateReadiness,
+  isTrustedOperationalRequest,
   type ReadinessCheck,
 } from "./admin-server.ts";
 import { createLogger } from "./log.ts";
@@ -148,5 +150,22 @@ describe("admin server", () => {
     expect(response.status).toBe(200);
     await admin.close();
     expect(admin.server.listening).toBe(false);
+  });
+});
+
+describe("isTrustedOperationalRequest", () => {
+  const fakeReq = (remoteAddress: string, authorization?: string) =>
+    ({
+      socket: { remoteAddress },
+      headers: authorization ? { authorization } : {},
+    }) as unknown as IncomingMessage;
+
+  it("allows loopback without a token and rejects non-loopback callers without a matching bearer token", () => {
+    expect(isTrustedOperationalRequest(fakeReq("127.0.0.1"))).toBe(true);
+    expect(isTrustedOperationalRequest(fakeReq("::1"))).toBe(true);
+    expect(isTrustedOperationalRequest(fakeReq("172.20.0.5"))).toBe(false);
+    expect(isTrustedOperationalRequest(fakeReq("172.20.0.5"), "secret")).toBe(false);
+    expect(isTrustedOperationalRequest(fakeReq("172.20.0.5", "Bearer wrong"), "secret")).toBe(false);
+    expect(isTrustedOperationalRequest(fakeReq("172.20.0.5", "Bearer secret"), "secret")).toBe(true);
   });
 });

@@ -171,6 +171,7 @@ function LiveTaskLanes({ task }: { task: TaskView }) {
       models={models.data?.items ?? []}
       eventsByRun={stream.eventsByRun}
       statuses={stream.statuses}
+      defaultModel={models.data?.configuredDefault}
     />
   );
 }

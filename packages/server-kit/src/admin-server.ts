@@ -1,7 +1,27 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { drainHttp } from "./http-shutdown.ts";
 import type { Logger } from "./log.ts";
 import type { MetricsRegistry } from "./metrics.ts";
+
+const LOOPBACK_ADDRS = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
+
+function sha256(value: string): Buffer {
+  return createHash("sha256").update(value).digest();
+}
+
+/**
+ * Allows operational endpoints (`/metrics`, `/readyz`) on sandbox-facing services only from loopback
+ * (in-container healthchecks and local tests) or callers presenting a matching Bearer `adminToken`.
+ */
+export function isTrustedOperationalRequest(req: IncomingMessage, adminToken?: string): boolean {
+  const remote = req.socket?.remoteAddress;
+  if (remote && LOOPBACK_ADDRS.has(remote)) return true;
+  if (!adminToken) return false;
+  const auth = req.headers.authorization;
+  if (!auth?.startsWith("Bearer ")) return false;
+  return timingSafeEqual(sha256(auth.slice(7)), sha256(adminToken));
+}
 
 export type ReadinessCheck = { name: string; check: () => Promise<boolean> | boolean };
 export type ReadinessResult = { ok: boolean; checks: Record<string, boolean> };

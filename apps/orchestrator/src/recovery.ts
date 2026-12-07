@@ -41,6 +41,7 @@ export async function reapSandboxes(
   log: Logger,
   graceMs: number,
   canAct: () => boolean,
+  onReaped?: () => void,
 ): Promise<void> {
   await withTx(pool, async (tx) => {
     const { rows } = await tx.query<{ ok: boolean }>("SELECT pg_try_advisory_xact_lock(727001) AS ok");
@@ -54,9 +55,16 @@ export async function reapSandboxes(
     for (const sandbox of sandboxes) {
       if (!canAct()) break;
       if (shouldReap(sandbox, runs.get(sandbox.runId), olderThan)) {
-        await provider.destroy(sandbox.sandboxId).catch((err: unknown) => {
+        try {
+          await provider.destroy(sandbox.sandboxId);
+          log.info(
+            { sandboxId: sandbox.sandboxId, runId: sandbox.runId },
+            "orchestrator reaped orphan sandbox",
+          );
+          onReaped?.();
+        } catch (err) {
           log.warn({ err, sandboxId: sandbox.sandboxId }, "sandbox reaping failed");
-        });
+        }
       }
     }
   });
