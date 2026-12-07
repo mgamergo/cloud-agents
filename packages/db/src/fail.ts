@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { type ErrorCode, isRetryable, MAX_ATTEMPTS, type RunStatus } from "@ca/contracts";
 import { v7 as uuidv7 } from "uuid";
 import { type Pool, withTx } from "./pool.ts";
@@ -13,6 +14,18 @@ export type FailArgs = {
   requireLiveLease?: boolean;
   withinFinalizingMinutes?: number;
 };
+
+export function newTraceParent(): string {
+  let traceId = "";
+  let spanId = "";
+  do {
+    traceId = randomBytes(16).toString("hex");
+  } while (/^0+$/.test(traceId));
+  do {
+    spanId = randomBytes(8).toString("hex");
+  } while (/^0+$/.test(spanId));
+  return `00-${traceId}-${spanId}-01`;
+}
 
 export function retryDelaySeconds(attempt: number, jitter = Math.random()): number {
   return Math.min(120, 30 * 2 ** (attempt - 1) + 10 * jitter);
@@ -44,14 +57,14 @@ export async function failRun(pool: Pool, args: FailArgs): Promise<FailResult> {
     let retryRunId: string | null = null;
     if (retryable && !exhausted) {
       const { rows } = await tx.query<{ id: string }>(
-        `INSERT INTO runs (id, task_id, attempt, available_at, max_turns, token_budget, model)
+        `INSERT INTO runs (id, task_id, attempt, available_at, max_turns, token_budget, model, trace_parent)
          SELECT $2, task_id, attempt + 1,
                 clock_timestamp() + make_interval(secs => $3),
-                max_turns, token_budget, model
+                max_turns, token_budget, model, $4
            FROM runs WHERE id = $1
          ON CONFLICT DO NOTHING
          RETURNING id`,
-        [args.runId, uuidv7(), retryDelaySeconds(run.attempt)],
+        [args.runId, uuidv7(), retryDelaySeconds(run.attempt), newTraceParent()],
       );
       retryRunId = rows[0]?.id ?? null;
     }
