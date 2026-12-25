@@ -1,0 +1,18 @@
+name: lab
+on: { push: { branches: ['ci-lab/**'] } }
+permissions: { contents: read }
+jobs:
+  suites:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy: { fail-fast: false, matrix: { run: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] } }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+        with: { bun-version: 1.4.2 }
+      - uses: actions/setup-node@v5
+        with: { node-version: 24 }
+      - run: bun install --frozen-lockfile
+      - run: bun run test
+      - if: always()
+        run: bun run test:integration
