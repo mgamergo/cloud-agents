@@ -323,7 +323,7 @@ async function processCrash(service: string) {
   if (service === "api" || service === "postgres") await apiReady(runId);
   if (service === "api") {
     const replay = await user.create(undefined, key);
-    assert.deepEqual(replay, { runId, taskId, replay: true });
+    assert.deepEqual(replay, { runId, runIds: [runId], taskId, replay: true });
   }
   if (primary !== undefined) {
     assert(primary, "orchestrator had no owner before SIGKILL");
