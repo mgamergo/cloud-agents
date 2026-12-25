@@ -15,13 +15,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.2
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
-      - run: bun install --frozen-lockfile
+      - uses: ./.github/actions/setup
       - run: bun run lint
       - run: bun run typecheck
       - run: bun run test
@@ -32,13 +26,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.2
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
-      - run: bun install --frozen-lockfile
+      - uses: ./.github/actions/setup
       - run: bun run test:integration
 
   sandbox-image:
@@ -48,13 +36,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.2
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
-      - run: bun install --frozen-lockfile
+      - uses: ./.github/actions/setup
       - run: docker build -f sandbox/image/Dockerfile -t cloud-agents/sandbox:ci .
       - name: Run the adapter in the image against the mock model
         run: |
@@ -71,24 +53,30 @@ jobs:
           grep '"tool.result"' events.jsonl | tail -1 | grep -q 'fail 0'
 
   stack-smoke:
+    # Every group gets its own stack, so the groups run side by side. scripts/chaos-stack.ts defines them.
+    name: stack-smoke (${{ matrix.group }})
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [data-path, takeover, lifecycle, persistor-pause]
     steps:
       - uses: actions/checkout@v5
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.2
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
-      - run: bun install --frozen-lockfile
+      - uses: ./.github/actions/setup
       - run: bun run stack:up
       - run: bun run smoke
+        if: matrix.group == 'lifecycle'
       - name: Run the README demo against the stack
+        if: matrix.group == 'lifecycle'
         run: bun run demo
       - name: Kill and recover components during active runs
-        run: node scripts/chaos-stack.ts
+        run: node scripts/chaos-stack.ts ${{ matrix.group }}
         timeout-minutes: 14
+        env:
+          # Main keeps the full five minutes. A pull request pauses for 100 s, which is still longer than the
+          # persistor's 60 s claim idle time plus its 30 s claim interval.
+          PERSISTOR_PAUSE_SECONDS: ${{ github.event_name == 'pull_request' && '100' || '300' }}
       - name: Dump Compose logs by service
         if: failure()
         shell: bash

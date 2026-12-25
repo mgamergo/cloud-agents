@@ -27,6 +27,7 @@ const blobs = new S3BlobStore({
   accessKeyId: "agents",
   secretAccessKey: "agents-secret",
 });
+const persistorPauseMs = Number(process.env.PERSISTOR_PAUSE_SECONDS ?? 300) * 1000;
 const expectedPulls: { id: string; prUrl: string | null }[] = [];
 
 async function dumpRun(id: string) {
@@ -385,7 +386,7 @@ async function pausePersistor() {
   try {
     await compose("pause", "persistor");
     try {
-      await wait(300_000);
+      await wait(persistorPauseMs);
       const backlog = await compose("exec", "-T", "redis", "redis-cli", "XLEN", `persist:${shardOf(runId)}`);
       assert(Number(backlog) > 0, "persistor pause did not build a backlog");
       const persisted = (await user.events(runId)).at(-1)?.seq ?? 0;
@@ -526,26 +527,27 @@ async function gracefulExit() {
   console.log("PASS clean SIGTERM exits within Compose's stop grace period");
 }
 
-for (const service of [
-  "orchestrator",
-  "gateway",
-  "redis",
-  "api",
-  "persistor",
-  "postgres",
-  "proxy",
-  "s3",
-  "github-mock",
-]) {
-  await processCrash(service);
-  await noSandboxes();
+const crash = (service: string) => () => processCrash(service);
+
+// CI runs each group on its own stack. With no argument, every group runs in turn on one stack.
+const groups: Record<string, (() => Promise<void>)[]> = {
+  "data-path": ["gateway", "redis", "api", "persistor", "postgres", "proxy"].map(crash),
+  takeover: ["orchestrator", "s3", "github-mock"].map(crash),
+  lifecycle: [sandboxCrash, cancellationRaces],
+  "persistor-pause": [pausePersistor],
+};
+
+const [only] = process.argv.slice(2);
+if (only !== undefined && !Object.hasOwn(groups, only)) {
+  throw new Error(`Unknown group "${only}". Groups: ${Object.keys(groups).join(", ")}`);
 }
-await sandboxCrash();
-await noSandboxes();
-await pausePersistor();
-await noSandboxes();
-await cancellationRaces();
-await noSandboxes();
+for (const [name, scenarios] of Object.entries(groups)) {
+  if (only !== undefined && name !== only) continue;
+  for (const scenario of scenarios) {
+    await scenario();
+    await noSandboxes();
+  }
+}
 await verifyPullCounts();
 await gracefulExit();
-console.log("PASS chaos suite, transcripts, sandbox cleanup and draft PR uniqueness");
+console.log(`PASS chaos ${only ?? "suite"}, transcripts, sandbox cleanup and draft PR uniqueness`);
