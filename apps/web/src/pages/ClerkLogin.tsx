@@ -33,7 +33,7 @@ export function ClerkLogin({ jwtTemplate, onLoggedIn }: ClerkLoginProps) {
   }
 
   return (
-    <section className="clerk-login" aria-labelledby="clerk-login-title">
+    <section aria-labelledby="clerk-login-title">
       <h2 id="clerk-login-title" className="sr-only">
         Sign in
       </h2>
@@ -42,7 +42,9 @@ export function ClerkLogin({ jwtTemplate, onLoggedIn }: ClerkLoginProps) {
           {login.isPending && <p role="status">Completing sign-in…</p>}
           {login.isError && (
             <>
-              <p role="alert">{requestMessage(login.error, "Sign-in didn't finish. Try again.")}</p>
+              <p role="alert" className="text-sm text-bad">
+                {requestMessage(login.error, "Sign-in didn't finish. Try again.")}
+              </p>
               <Button
                 onClick={() => {
                   exchangeStarted.current = false;
@@ -55,18 +57,7 @@ export function ClerkLogin({ jwtTemplate, onLoggedIn }: ClerkLoginProps) {
           )}
         </div>
       ) : (
-        <SignIn
-          routing="hash"
-          fallbackRedirectUrl="/login"
-          signUpFallbackRedirectUrl="/login"
-          appearance={{
-            variables: {
-              colorPrimary: "#4B3BFF",
-              fontFamily: "Geist, sans-serif",
-              borderRadius: "14px",
-            },
-          }}
-        />
+        <SignIn routing="hash" fallbackRedirectUrl="/login" signUpFallbackRedirectUrl="/login" />
       )}
     </section>
   );

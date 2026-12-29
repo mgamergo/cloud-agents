@@ -14,10 +14,16 @@ export function ClerkAppProvider({
       telemetry={false}
       appearance={{
         variables: {
-          colorPrimary: "#4B3BFF",
-          colorBackground: "transparent",
+          colorPrimary: "var(--ink)",
+          colorPrimaryForeground: "var(--canvas)",
+          colorForeground: "var(--ink)",
+          colorMutedForeground: "var(--muted)",
+          colorBackground: "var(--canvas)",
+          colorInput: "var(--canvas)",
+          colorInputForeground: "var(--ink)",
+          colorNeutral: "var(--ink)",
           fontFamily: "Geist, sans-serif",
-          borderRadius: "14px",
+          borderRadius: "6px",
         },
       }}
     >

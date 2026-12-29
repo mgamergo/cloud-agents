@@ -2,11 +2,16 @@ import type { Me } from "@ca/contracts";
 import { isTerminal } from "@ca/contracts";
 import { useClerk } from "@clerk/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Home, ListChecks, LogOut, Sparkles } from "lucide-react";
+import { Cpu, FolderGit2, ListChecks, LogOut, Plus } from "lucide-react";
 import type { ReactNode } from "react";
+import { useEffect } from "react";
 import { Link, NavLink, useNavigate, useOutletContext } from "react-router";
-import { getModels, getRepos, getTasks, logout, requestMessage } from "../api";
+import { getRepos, getTasks, logout, requestMessage } from "../api";
 import { clerkConfig } from "../clerk";
+import { Button, buttonClass } from "../ui/Button";
+import { BrandMark } from "./Brand";
+
+export const NEW_TASK_PATH = "/#new";
 
 export async function endSession(
   signOutIdentity: (() => Promise<void>) | undefined,
@@ -24,7 +29,8 @@ function useSignOut(signOutIdentity?: () => Promise<void>) {
     mutationFn: () => endSession(signOutIdentity, logout),
     onSuccess: async () => {
       await navigate("/login", { replace: true });
-      queryClient.clear();
+      // The login page is already mounted and using the public config, so clearing that would strand its query.
+      queryClient.removeQueries({ predicate: ({ queryKey }) => queryKey[0] !== "public-config" });
     },
   });
 }
@@ -52,77 +58,107 @@ function initials(name: string) {
   );
 }
 
+const navLink =
+  "flex h-8 items-center gap-2 rounded-md px-2 text-sm font-medium text-muted transition-colors hover:bg-hover hover:text-ink aria-[current=page]:bg-hover aria-[current=page]:text-ink";
+
+/** Opens the composer from anywhere with a bare "c", unless the person is typing. */
+function useNewTaskShortcut() {
+  const navigate = useNavigate();
+  useEffect(() => {
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key !== "c" || event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented)
+        return;
+      if (event.target instanceof Element && event.target.closest("input, textarea, select")) return;
+      event.preventDefault();
+      void navigate(NEW_TASK_PATH);
+    }
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [navigate]);
+}
+
 export function AppShell({ children }: { children?: ReactNode }) {
   const me = useOutletContext<Me>();
   const repos = useQuery({ queryKey: ["repos"], queryFn: ({ signal }) => getRepos(signal) });
-  useQuery({ queryKey: ["models"], queryFn: ({ signal }) => getModels(signal) });
   const tasks = useQuery({
     queryKey: ["shell-tasks"],
     queryFn: ({ signal }) => getTasks(null, signal),
-    // Keep the running count honest while runs are active; stop polling once everything has settled.
+    // Keep the active count honest while runs are active; stop polling once everything has settled.
     refetchInterval: (query) =>
-      query.state.data?.items.some((task) => task.runs.some((run) => !isTerminal(run.status)))
-        ? 5_000
-        : false,
+      query.state.data?.items.some((task) => !isTerminal(task.latestRun.status)) ? 5_000 : false,
   });
-  const running = (tasks.data?.items ?? []).reduce(
-    (count, task) => count + task.runs.filter((run) => !isTerminal(run.status)).length,
-    0,
-  );
+  const active = (tasks.data?.items ?? []).filter((task) => !isTerminal(task.latestRun.status)).length;
   const SignOut = clerkConfig ? ClerkSignOut : PlainSignOut;
+  useNewTaskShortcut();
 
   return (
-    <div className="app-shell">
-      <aside className="rail">
-        <Link className="brand" to="/" aria-label="Cloud Agents home">
-          <span className="brand-mark" aria-hidden="true" /> Cloud Agents
+    <div className="min-h-dvh md:grid md:grid-cols-[232px_minmax(0,1fr)]">
+      <aside className="sticky top-0 z-30 flex h-12 items-center gap-3 border-b bg-sunken px-4 md:h-dvh md:flex-col md:items-stretch md:gap-4 md:border-r md:border-b-0 md:p-3">
+        <Link className="flex h-8 items-center gap-2 font-semibold md:px-2" to="/">
+          <BrandMark /> <span className="max-sm:sr-only">Cloud Agents</span>
         </Link>
-        <nav className="rail-nav" aria-label="Main">
-          <NavLink to="/" end>
-            <Home size={16} aria-hidden="true" /> Home
+        <Link className={buttonClass("secondary", "justify-between! max-md:hidden")} to={NEW_TASK_PATH}>
+          <span className="flex items-center gap-1.5">
+            <Plus size={15} aria-hidden="true" /> New task
+          </span>
+          <kbd className="rounded border px-1 font-sans text-xs text-muted" title="Keyboard shortcut">
+            C
+          </kbd>
+        </Link>
+        <nav className="flex gap-0.5 md:grid" aria-label="Main">
+          <NavLink className={navLink} to="/" end>
+            <ListChecks size={15} aria-hidden="true" /> Tasks
+            {active > 0 && (
+              <span className="ml-auto text-xs tabular-nums text-run">
+                {active} <span className="max-md:sr-only">active</span>
+              </span>
+            )}
           </NavLink>
-          <NavLink to="/#tasks">
-            <ListChecks size={16} aria-hidden="true" /> Tasks
-            {running > 0 && <span className="count">{running} running</span>}
-          </NavLink>
-          <NavLink to="/models">
-            <Sparkles size={16} aria-hidden="true" /> Models
+          <NavLink className={navLink} to="/models">
+            <Cpu size={15} aria-hidden="true" /> Models
           </NavLink>
         </nav>
-        <div className="rail-repos">
-          <h2>Repositories</h2>
+        <div className="grid min-h-0 content-start gap-0.5 overflow-auto max-md:hidden">
+          <h2 className="px-2 pb-1 text-xs font-medium tracking-normal text-muted">Repositories</h2>
           {(repos.data?.items ?? []).map((repo) => (
             <Link
               key={repo.fullName}
-              to={`/?repo=${encodeURIComponent(repo.fullName)}`}
-              title={repo.fullName}
+              className="flex h-8 items-center gap-2 rounded-md px-2 text-sm text-muted transition-colors hover:bg-hover hover:text-ink"
+              to={`/?repo=${encodeURIComponent(repo.fullName)}#new`}
+              title={`New task in ${repo.fullName}`}
             >
-              <span>{repo.fullName.split("/")[1] ?? repo.fullName}</span>
-              <small>{repo.defaultBranch}</small>
+              <FolderGit2 size={15} className="shrink-0" aria-hidden="true" />
+              <span className="truncate">{repo.fullName}</span>
             </Link>
           ))}
         </div>
         <SignOut>
           {(signOut) => (
-            <div className="me">
-              <span className="avatar" aria-hidden="true">
+            <div className="ml-auto flex items-center gap-2 md:mt-auto md:ml-0 md:border-t md:px-2 md:pt-3">
+              <span
+                className="grid size-6 shrink-0 place-items-center rounded-full bg-ink text-[10px] font-semibold text-canvas"
+                aria-hidden="true"
+              >
                 {initials(me.name)}
               </span>
-              <div className="me-copy" title={me.name}>
-                <b>{me.name}</b>
-                <small>Signed in</small>
-              </div>
-              <button
-                type="button"
-                className="icon-button"
+              <span className="min-w-0 flex-1 truncate text-sm max-md:sr-only" title={me.name}>
+                {me.name}
+              </span>
+              <Button
+                variant="ghost"
+                className="w-8 px-0!"
                 aria-label="Sign out"
+                title="Sign out"
                 onClick={() => signOut.mutate()}
                 disabled={signOut.isPending}
               >
-                <LogOut size={16} aria-hidden="true" />
-              </button>
+                <LogOut size={15} aria-hidden="true" />
+              </Button>
               {signOut.isError && (
-                <span role="alert" className="sr-only">
+                <span
+                  role="alert"
+                  className="absolute right-3 bottom-14 left-3 rounded-md border bg-canvas p-2 text-xs text-bad"
+                >
                   {requestMessage(signOut.error, "Could not sign out. Try again.")}
                 </span>
               )}
@@ -130,7 +166,7 @@ export function AppShell({ children }: { children?: ReactNode }) {
           )}
         </SignOut>
       </aside>
-      <main className="main-panel">{children}</main>
+      <main className="min-w-0">{children}</main>
     </div>
   );
 }

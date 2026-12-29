@@ -9,6 +9,7 @@ import {
   PublicConfig,
   RepoList,
   RetryResult,
+  RetryTaskBody,
   RunView,
   TaskDetailView,
   TaskList,
@@ -95,13 +96,11 @@ export function getTasks(cursor: string | null, signal?: AbortSignal) {
 
 export const getTask = (id: string, signal?: AbortSignal) =>
   apiFetch(taskPath(id), TaskDetailView, { signal });
-export const retryTask = (id: string) => apiFetch(`${taskPath(id)}/retry`, RetryResult, { method: "POST" });
-export const retryRun = (id: string) => apiFetch(`${runPath(id)}/retry`, RetryResult, { method: "POST" });
-export function addTaskRun(id: string, model: string) {
-  return apiFetch(`${taskPath(id)}/runs`, RetryResult, {
+export function retryTask(id: string, body: RetryTaskBody) {
+  return apiFetch(`${taskPath(id)}/retry`, RetryResult, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ model }),
+    body: JSON.stringify(RetryTaskBody.parse(body)),
   });
 }
 export const getRun = (id: string, signal?: AbortSignal) => apiFetch(runPath(id), RunView, { signal });
@@ -112,4 +111,3 @@ export const getDiff = (id: string, signal?: AbortSignal) =>
 export const openRunStream = (id: string, after?: number) =>
   new EventSource(`${runPath(id)}/stream${after === undefined ? "" : `?after=${after}`}`);
 export const openDashboardStream = () => new EventSource("/v1/stream/runs");
-export const openTaskStream = (id: string) => new EventSource(`/v1/tasks/${encodeURIComponent(id)}/stream`);

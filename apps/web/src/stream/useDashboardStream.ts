@@ -83,7 +83,9 @@ export function subscribeDashboardStream(queryClient: QueryClient): () => void {
       source.addEventListener(SSE_EVENTS.status, (event) => {
         if (!isCurrent()) return;
         const status = eventData(event, StatusChange);
-        if (status) void updateDashboardStatus(queryClient, status);
+        if (!status) return;
+        void updateDashboardStatus(queryClient, status);
+        if (isTerminal(status.status)) void queryClient.invalidateQueries({ queryKey: ["shell-tasks"] });
       });
     },
   });
