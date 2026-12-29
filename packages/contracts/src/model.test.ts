@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { CreateTaskBody } from "./api.ts";
 import { AgentModel, DEFAULT_AGENT_MODEL, isClaudeModel, parseModelAllowlist } from "./model.ts";
 
 describe("AgentModel", () => {
@@ -32,15 +31,5 @@ describe("parseModelAllowlist", () => {
   it("rejects empty and unknown ids", () => {
     expect(() => parseModelAllowlist("qwen/qwen4-35b-a3b,,openai/gpt-oss-120b")).toThrow(/empty/);
     expect(() => parseModelAllowlist("not-a-model")).toThrow(/unknown/);
-  });
-});
-
-describe("fan-out create validation", () => {
-  const base = { repo: "owner/repo", prompt: "Fix it" };
-  it("accepts one to four distinct models and rejects duplicates or more than four", () => {
-    expect(CreateTaskBody.safeParse({ ...base, models: ["qwen/qwen4-35b-a3b"] }).success).toBe(true);
-    expect(CreateTaskBody.safeParse({ ...base, models: ["a", "a"] }).success).toBe(false);
-    expect(CreateTaskBody.safeParse({ ...base, models: ["a", "b", "c", "d", "e"] }).success).toBe(false);
-    expect(CreateTaskBody.safeParse({ ...base, models: [] }).success).toBe(false);
   });
 });
