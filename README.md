@@ -41,7 +41,9 @@ flowchart LR
 4. The orchestrator checks the patch for things an agent shouldn't change, such as CI workflows or anything that
    looks like a credential. It then pushes a branch and opens a draft pull request.
 
-The [architecture guide](docs/architecture.md) covers the components and the run state machine.
+A task runs one agent at a time. If you don't like the result, retry it, on a different model if you want.
+
+The [architecture guide](docs/architecture.md) covers the components, the run state machine and the API.
 
 ## Engineering decisions
 

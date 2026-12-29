@@ -60,6 +60,36 @@ refused while an attempt is still going ([ADR 0011](adr/0011-one-active-run-per-
 Every transition is a compare-and-set that names the states it may leave, and owners also fence on
 `worker_id`. The allowed edges are defined once in `packages/contracts/src/status.ts`.
 
+## Task and run API
+
+These routes need a session cookie and return only the caller's own tasks and runs.
+
+| Route | What it does |
+| --- | --- |
+| `POST /v1/tasks` | Creates a task and its first run. Takes `repo`, `prompt`, and optionally `baseBranch` and `model`. Needs an `Idempotency-Key` header, and repeating a key returns the original task |
+| `GET /v1/tasks`, `GET /v1/tasks/:id` | The task list with each task's latest run, or one task with every attempt |
+| `POST /v1/tasks/:id/retry` | Starts the next attempt, on the previous model unless `model` is given. `409` while an attempt is active |
+| `GET /v1/runs/:id` | Status, timings, tokens, cost and pull request |
+| `POST /v1/runs/:id/cancel` | Cancels a run, and is safe to repeat. `409` once the run is publishing, or has ended some other way |
+| `GET /v1/runs/:id/events` | A page of the stored transcript |
+| `GET /v1/runs/:id/stream` | Server-sent events: the stored transcript, then live |
+| `GET /v1/runs/:id/diff` | The patch, once the agent has finished |
+| `GET /v1/stream/runs` | Server-sent events: status changes for all of the caller's runs |
+| `GET /v1/repos`, `GET /v1/models` | What the caller can pick when starting a task |
+
+## The run page
+
+A task opens on its latest attempt, and earlier attempts stay available on the same page.
+
+- **Timeline.** A run is drawn as four phases: queued, sandbox, agent and publish. Tool calls sit inside the agent
+  phase, and selecting one opens it in the transcript. Phase edges come from Postgres and tool times from the
+  sandbox's clock, so each tool call is kept inside its phase.
+- **Test results.** A test command shows as passed only when the result proves it. The exit code belongs to the
+  last command in a line, so `npm test | tail` succeeds even when the tests fail. A piped run therefore needs the
+  complete summary that Node's test runner prints, with no failures. Any other result that can't be confirmed is
+  shown as a plain command.
+- **Changes.** The diff appears when the agent finishes, because the sandbox uploads it once at the end.
+
 ## Repository layout
 
 | Path | Responsibility |
