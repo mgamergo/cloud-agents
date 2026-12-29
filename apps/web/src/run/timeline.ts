@@ -39,7 +39,9 @@ export function buildTimeline(
   if (startedAt === null) return { start, end, phases };
 
   const agentEnd = clamp(finalizingAt ?? end, startedAt, end);
-  const firstAction = items.findIndex((item) => item.kind !== "log");
+  const firstAction = items.findIndex(
+    (item) => item.kind !== "log" && !(item.kind === "error" && item.code.startsWith("clone_")),
+  );
   // The sandbox is ready at its last log line before the agent's first message or tool call.
   const ready = items[(firstAction === -1 ? items.length : firstAction) - 1]?.at;
   const sandboxEnd = firstAction === -1 ? agentEnd : clamp(ready ?? startedAt, startedAt, agentEnd);

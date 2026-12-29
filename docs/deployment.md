@@ -42,9 +42,12 @@ time, so already-running sandboxes keep the model they started with.
 
 ## Choosing models
 
-`AGENT_MODELS` is a comma-separated allowlist of catalog ids from `packages/contracts/src/model.ts`. People choose
+`AGENT_MODELS` is a comma-separated list of catalog ids from `packages/contracts/src/model.ts`. People choose
 one of them when they start a task, and can choose another when they retry it. When it is unset, only
 `AGENT_MODEL` is offered.
+
+The list limits what people can pick. A run without a pick uses `AGENT_MODEL`, listed or not, and a retry without
+one keeps its previous model even if that has left the list.
 
 - An id in `AGENT_MODELS` that isn't in the catalog stops the API from starting, so a model is never offered
   with unknown pricing.

@@ -42,6 +42,19 @@ describe("summarizeTool", () => {
     expect(summarizeTool(truncated, true)).toMatchObject({ kind: "test", state: "failed" });
     const passing = bash("npm test 2>&1 | tail -25", { exitCode: 0, output: "# pass 2\n# fail 0\n" });
     expect(summarizeTool(passing, true)).toMatchObject({ kind: "test", state: "ok" });
+    for (const command of [
+      "npm test\necho done",
+      "npm test; echo done",
+      "npm test || true",
+      "npm test | grep pass",
+    ]) {
+      const masked = bash(command, { exitCode: 0, output: "ℹ pass 3\n" });
+      expect(summarizeTool(masked, true).kind).toBe("command");
+    }
+    expect(summarizeTool(bash("npm test 2>&1 && echo done", { exitCode: 0 }), true)).toMatchObject({
+      kind: "test",
+      state: "ok",
+    });
     const unknown = bash("npm test 2>&1 | tail -1", { exitCode: 0, output: "duration_ms 61\n" });
     expect(summarizeTool(unknown, true)).toMatchObject({ kind: "command", state: "ok" });
   });
@@ -86,6 +99,18 @@ describe("buildTimeline", () => {
     const cancelled = { createdAt: iso(0), startedAt: null, finalizingStartedAt: null, finishedAt: iso(9) };
     const { phases } = buildTimeline(cancelled, [], "CANCELLED", t0 + 99_000);
     expect(phases.map(({ label, end }) => [label, seconds(end)])).toEqual([["Queued", 9]]);
+  });
+
+  it("does not start the agent phase when the clone fails", () => {
+    const failed: Item = {
+      kind: "error",
+      at: t0 + 6_000,
+      seq: 2,
+      code: "clone_failed",
+      message: "no access",
+    };
+    const { phases } = buildTimeline({ ...run, finalizingStartedAt: null }, [log, failed], "FAILED", t0);
+    expect(phases.map(({ label }) => label)).toEqual(["Queued", "Sandbox"]);
   });
 
   it("extends an unfinished tool call to now", () => {

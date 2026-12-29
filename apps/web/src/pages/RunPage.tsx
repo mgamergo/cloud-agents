@@ -196,6 +196,9 @@ function RunDetail({ runId }: { runId: string }) {
     queryKey: ["task", taskId],
     queryFn: ({ signal }) => getTask(taskId ?? "", signal),
     enabled: taskId !== undefined,
+    // This page streams only its own run, so poll while another attempt is active.
+    refetchInterval: (query) =>
+      query.state.data?.runs.some(({ id, status }) => id !== runId && !isTerminal(status)) ? 3_000 : false,
   });
   const models = useQuery({ queryKey: ["models"], queryFn: ({ signal }) => getModels(signal) });
   const publicConfig = useQuery({
@@ -331,7 +334,7 @@ function RunDetail({ runId }: { runId: string }) {
             <h2 id="transcript-title" className="flex h-10 items-center border-b px-4 text-sm font-medium">
               Transcript
             </h2>
-            {prompt && prompt.trim() !== title && (
+            {prompt && (prompt.trim() !== title || title.length > 120) && (
               <p className="max-h-40 overflow-auto border-b bg-sunken px-4 py-3 text-sm wrap-anywhere whitespace-pre-wrap">
                 {prompt}
               </p>

@@ -31,6 +31,7 @@ function useSignOut(signOutIdentity?: () => Promise<void>) {
       await navigate("/login", { replace: true });
       // The login page is already mounted and using the public config, so clearing that would strand its query.
       queryClient.removeQueries({ predicate: ({ queryKey }) => queryKey[0] !== "public-config" });
+      queryClient.getMutationCache().clear();
     },
   });
 }

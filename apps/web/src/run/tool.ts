@@ -39,12 +39,19 @@ const passSummary =
   /^(?:ℹ|#)?\s*pass [1-9]\d*\s*$|\b[1-9]\d* passed\b|^test result: ok|^ok\s+\S+\s+(?:[\d.]+s|\(cached\))/m;
 
 /**
- * Whether a test command passed, or null when it can't be told. In `npm test | tail` or `npm test; true` the exit
- * code belongs to the last command, so only the runner's own summary counts.
+ * Whether a test command passed, or null when it can't be told. The exit code belongs to the last command, so in
+ * `npm test; echo done` it says nothing about the tests. `npm test | tail` keeps the runner's summary, which ends
+ * its output, but any other filter could drop the failures.
  */
 function testsPassed(command: string, result: NonNullable<ToolItem["result"]>): boolean | null {
   if (exitCode(result) !== 0 || failureSummary.test(result.output)) return false;
-  return /[|;]/.test(command) && !passSummary.test(result.output) ? null : true;
+  const chain = command.trim().replace(/\d?>&\d|&&/g, " ");
+  if (/[;&\n]|\|\|/.test(chain)) return null;
+  const filters = chain.split("|").slice(1);
+  if (filters.length === 0) return true;
+  return filters.every((filter) => /^\s*(?:tail|tee|cat)\b/.test(filter)) && passSummary.test(result.output)
+    ? true
+    : null;
 }
 
 /** Describes one tool call for the transcript and the timeline. */

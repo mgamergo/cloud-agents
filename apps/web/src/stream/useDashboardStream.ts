@@ -85,7 +85,7 @@ export function subscribeDashboardStream(queryClient: QueryClient): () => void {
         const status = eventData(event, StatusChange);
         if (!status) return;
         void updateDashboardStatus(queryClient, status);
-        if (isTerminal(status.status)) void queryClient.invalidateQueries({ queryKey: ["shell-tasks"] });
+        void queryClient.invalidateQueries({ queryKey: ["shell-tasks"] });
       });
     },
   });

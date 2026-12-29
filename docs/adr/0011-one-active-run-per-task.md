@@ -35,3 +35,5 @@ them.
   share a number. `runs_task_attempt_model_key` stays in place for those rows.
 - `models`, `runIds`, `POST /v1/tasks/:id/runs`, `POST /v1/runs/:id/retry` and `GET /v1/tasks/:id/stream` are
   removed. Deploy the API and web app together.
+- Parallel runs that are active during the upgrade carry on to the end, and may still be retried automatically.
+  Let them finish or cancel them first. Until they finish, the task list shows only the newest of them.
