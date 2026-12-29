@@ -40,7 +40,10 @@ describe("summarizeTool", () => {
       output: "ℹ todo 0\n\n✖ failing tests:\n",
     });
     expect(summarizeTool(truncated, true)).toMatchObject({ kind: "test", state: "failed" });
-    const passing = bash("npm test 2>&1 | tail -25", { exitCode: 0, output: "# pass 2\n# fail 0\n" });
+    const passing = bash("npm test 2>&1 | tail -25", {
+      exitCode: 0,
+      output: "# pass 2\n# fail 0\n# cancelled 0\n",
+    });
     expect(summarizeTool(passing, true)).toMatchObject({ kind: "test", state: "ok" });
     for (const command of [
       "npm test\necho done",
@@ -55,6 +58,8 @@ describe("summarizeTool", () => {
       kind: "test",
       state: "ok",
     });
+    const pytest = bash("pytest -q 2>&1 | tail -20", { exitCode: 0, output: "1 passed, 1 error in 0.15s\n" });
+    expect(summarizeTool(pytest, true).kind).toBe("command");
     const unknown = bash("npm test 2>&1 | tail -1", { exitCode: 0, output: "duration_ms 61\n" });
     expect(summarizeTool(unknown, true)).toMatchObject({ kind: "command", state: "ok" });
   });

@@ -35,13 +35,16 @@ function exitCode({ exitCode: explicit, output, isError }: NonNullable<ToolItem[
 // Summaries printed by node:test, vitest, jest, pytest, cargo and go.
 const failureSummary =
   /^(?:ℹ|#)?\s*fail [1-9]\d*\s*$|^✖ failing tests:|\b[1-9]\d* failed\b|^test result: FAILED|^(?:--- )?FAIL\b/m;
-const passSummary =
-  /^(?:ℹ|#)?\s*pass [1-9]\d*\s*$|\b[1-9]\d* passed\b|^test result: ok|^ok\s+\S+\s+(?:[\d.]+s|\(cached\))/m;
+// Only node:test ends with a count for every outcome. A summary such as pytest's "1 passed, 1 error" can fail
+// without naming a failure.
+const completePass = ["pass [1-9]\\d*", "fail 0", "cancelled 0"].map(
+  (count) => new RegExp(`^(?:ℹ|#) ${count}\\s*$`, "m"),
+);
 
 /**
  * Whether a test command passed, or null when it can't be told. The exit code belongs to the last command, so in
- * `npm test; echo done` it says nothing about the tests. `npm test | tail` keeps the runner's summary, which ends
- * its output, but any other filter could drop the failures.
+ * `npm test; echo done` or `npm test | tail` it says nothing about the tests. `tail` does keep the end of the
+ * output, so a complete summary there is enough.
  */
 function testsPassed(command: string, result: NonNullable<ToolItem["result"]>): boolean | null {
   if (exitCode(result) !== 0 || failureSummary.test(result.output)) return false;
@@ -49,7 +52,8 @@ function testsPassed(command: string, result: NonNullable<ToolItem["result"]>): 
   if (/[;&\n]|\|\|/.test(chain)) return null;
   const filters = chain.split("|").slice(1);
   if (filters.length === 0) return true;
-  return filters.every((filter) => /^\s*(?:tail|tee|cat)\b/.test(filter)) && passSummary.test(result.output)
+  return filters.every((filter) => /^\s*(?:tail|tee|cat)\b/.test(filter)) &&
+    completePass.every((count) => count.test(result.output))
     ? true
     : null;
 }
