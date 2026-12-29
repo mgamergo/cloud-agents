@@ -49,7 +49,7 @@ export function Tabs<T extends string>({
 
   return (
     <>
-      <div className="tab-list" role="tablist" aria-label={label}>
+      <div className="flex gap-4 border-b px-4" role="tablist" aria-label={label}>
         {tabs.map((tab) => (
           <button
             key={tab.value}
@@ -57,7 +57,7 @@ export function Tabs<T extends string>({
               if (node) buttons.current.set(tab.value, node);
               else buttons.current.delete(tab.value);
             }}
-            className="tab"
+            className="-mb-px h-10 border-b-2 border-transparent text-sm font-medium text-muted hover:text-ink disabled:opacity-45 aria-selected:border-ink aria-selected:text-ink"
             id={`${id}-${tab.value}`}
             type="button"
             role="tab"

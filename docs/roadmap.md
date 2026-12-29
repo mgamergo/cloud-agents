@@ -17,6 +17,7 @@ Legend: ✅ implemented · 🚧 in progress · ⏳ planned · ⏸ deferred · �
 | 7. Reliability | Cancel, reaper, adoption, retries with backoff, graceful shutdown, chaos tests | Killing any one process mid-run loses no run and leaks no sandbox | ✅ |
 | 8. Observability | OpenTelemetry trace per run, Prometheus metrics, cost accounting in the UI | One trace shows a whole run; cost appears live | ✅ |
 | 9. Hardening + docs | gVisor runtime option, rate limits, README quickstart, demo script | A stranger can follow the README and run it | ✅ |
+| 10. One run per task | One active run per task with retry on another model, a single run page with a timeline, light and dark themes, new README and deployment guide | Retrying during an active attempt returns `409`; the browser walkthrough passes on desktop, tablet and phone | ✅ |
 
 ## Deferred
 

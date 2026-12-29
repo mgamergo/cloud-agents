@@ -1,11 +1,11 @@
 import type { RunStatus, RunView } from "@ca/contracts";
 import { costUsd, isTerminal } from "@ca/contracts";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, ExternalLink } from "lucide-react";
-import { useEffect, useState } from "react";
+import { ChevronRight, CircleAlert, GitPullRequestDraft, RotateCw } from "lucide-react";
+import type { ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import {
-  addTaskRun,
   cancelRun,
   getModels,
   getPublicConfig,
@@ -13,92 +13,192 @@ import {
   getTask,
   isApiStatus,
   requestMessage,
-  retryRun,
+  retryTask,
 } from "../api";
-import { formatCost, formatDuration, formatTokens } from "../format";
-import { modelById } from "../lanes/model";
-import { initialState, resolveStatus } from "../stream/reducer";
+import { Page } from "../components/Page";
+import {
+  firstLine,
+  formatCost,
+  formatDuration,
+  formatTokens,
+  pullRequestNumber,
+  relativeTime,
+} from "../format";
+import { modelLabel } from "../models";
+import { DiffView, useDiff } from "../run/DiffView";
+import { RunDetails, safeTraceUrl } from "../run/RunDetails";
+import { RunTimeline } from "../run/RunTimeline";
+import { Transcript, type TranscriptHandle } from "../run/Transcript";
+import type { StreamState } from "../stream/reducer";
+import { resolveStatus } from "../stream/reducer";
 import { useRunStream } from "../stream/useRunStream";
-import { Button } from "../ui/Button";
+import { Button, buttonClass } from "../ui/Button";
 import { Empty } from "../ui/Empty";
-import { StatusPill } from "../ui/StatusPill";
-import { DiffView } from "./DiffView";
-import { RunDetails, safeTraceUrl } from "./RunDetails";
-import { Transcript } from "./Transcript";
-
-type SideTab = "changes" | "pull-request" | "details";
+import { Status } from "../ui/Status";
+import { Tabs } from "../ui/Tabs";
+import { useNow } from "../useNow";
 
 function Elapsed({ run, status }: { run: RunView; status: RunStatus }) {
-  const [now, setNow] = useState(Date.now);
-  const ticking = Boolean(run.startedAt && !run.finishedAt && !isTerminal(status));
-  useEffect(() => {
-    if (!ticking) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 1_000);
-    return () => window.clearInterval(timer);
-  }, [ticking]);
-  if (!run.startedAt) return null;
+  const now = useNow(Boolean(run.startedAt && !run.finishedAt && !isTerminal(status)));
+  if (!run.startedAt) return "–";
+  return formatDuration((run.finishedAt ? Date.parse(run.finishedAt) : now) - Date.parse(run.startedAt));
+}
+
+/** Metering is written behind the event stream, so show whichever of the two is ahead until the run ends. */
+function currentUsage(run: RunView, stream: StreamState, terminal: boolean) {
+  if (terminal) return run;
+  const { usage } = stream;
+  return {
+    inputTokens: Math.max(run.inputTokens, usage.inputTokens),
+    outputTokens: Math.max(run.outputTokens, usage.outputTokens),
+    cacheReadTokens: Math.max(run.cacheReadTokens, usage.cacheReadTokens),
+    cacheWriteTokens: Math.max(run.cacheWriteTokens, usage.cacheWriteTokens),
+  };
+}
+
+function Fact({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <span>
-      {formatDuration((run.finishedAt ? Date.parse(run.finishedAt) : now) - Date.parse(run.startedAt))}{" "}
-      elapsed
-    </span>
+    <div className="min-w-0">
+      <dt className="text-xs text-muted">{label}</dt>
+      <dd className="truncate text-sm tabular-nums">{children}</dd>
+    </div>
   );
 }
 
-function TryAnotherModel({ taskId, used }: { taskId: string; used: (string | null)[] }) {
-  const navigate = useNavigate();
-  const models = useQuery({ queryKey: ["models"], queryFn: ({ signal }) => getModels(signal) });
-  const [model, setModel] = useState("");
-  const configuredDefault = models.data?.configuredDefault;
-  const effectiveUsed = used.map((id) => id ?? configuredDefault);
-  const available = (models.data?.items ?? []).filter((entry) => !effectiveUsed.includes(entry.id));
-  const choice = model || available[0]?.id || "";
-  const add = useMutation({
-    mutationFn: () => addTaskRun(taskId, choice),
-    onSuccess: ({ runId }) => void navigate(`/runs/${runId}`),
+function CancelControl({ runId, onStale }: { runId: string; onStale: () => void }) {
+  const queryClient = useQueryClient();
+  const [confirming, setConfirming] = useState(false);
+  const cancel = useMutation({
+    mutationFn: () => cancelRun(runId),
+    onSuccess: ({ status }) => {
+      queryClient.setQueryData<RunView>(["run", runId], (value) => value && { ...value, status });
+    },
+    onError: (error) => {
+      if (isApiStatus(error, 409)) onStale();
+    },
   });
-  if (!available.length || new Set(effectiveUsed).size >= 4) return null;
+  if (cancel.isSuccess) return null;
+  if (!confirming) {
+    return (
+      <Button variant="danger" onClick={() => setConfirming(true)}>
+        Cancel run
+      </Button>
+    );
+  }
   return (
-    <span className="inline-flex items-center gap-2">
-      <select
-        aria-label="Try another model"
-        value={choice}
-        onChange={(event) => setModel(event.target.value)}
-      >
-        {available.map((entry) => (
-          <option key={entry.id} value={entry.id}>
-            {entry.label}
-          </option>
-        ))}
-      </select>
-      <button
-        className="btn sm"
-        type="button"
-        onClick={() => add.mutate()}
-        disabled={add.isPending || !choice}
-      >
-        Try another model
-      </button>
-      {add.isError && (
-        <span role="alert">{requestMessage(add.error, "Couldn't start the other model. Try again.")}</span>
+    <div className="flex flex-wrap items-center gap-2 text-sm">
+      {cancel.isError ? (
+        <span role="alert" className="text-bad">
+          {requestMessage(cancel.error, "Could not cancel the run. Try again.")}
+        </span>
+      ) : (
+        <span className="text-muted">Its work will be discarded.</span>
       )}
-    </span>
+      <Button onClick={() => setConfirming(false)} disabled={cancel.isPending}>
+        Keep running
+      </Button>
+      <Button variant="danger" onClick={() => cancel.mutate()} loading={cancel.isPending}>
+        {cancel.isPending ? "Cancelling…" : "Cancel run"}
+      </Button>
+    </div>
   );
 }
+
+function RetryControl({ run }: { run: RunView }) {
+  const queryClient = useQueryClient();
+  const navigate = useNavigate();
+  const models = useQuery({ queryKey: ["models"], queryFn: ({ signal }) => getModels(signal) });
+  const [chosen, setChosen] = useState<string | null>(null);
+  const items = models.data?.items ?? [];
+  const previous = run.model ?? models.data?.configuredDefault;
+  // The previous model may have been removed from the deployment's allowlist since.
+  const model = chosen ?? items.find(({ id }) => id === previous)?.id ?? items[0]?.id;
+  const retry = useMutation({
+    mutationFn: () => retryTask(run.taskId, model ? { model } : {}),
+    onSuccess: ({ runId }) => {
+      void queryClient.invalidateQueries({ queryKey: ["task", run.taskId] });
+      void queryClient.invalidateQueries({ queryKey: ["tasks"] });
+      void queryClient.invalidateQueries({ queryKey: ["shell-tasks"] });
+      void navigate(`/runs/${runId}`);
+    },
+  });
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      {retry.isError && (
+        <span role="alert" className="text-sm text-bad">
+          {requestMessage(retry.error, "Could not retry the task. Try again.")}
+        </span>
+      )}
+      <div className="flex">
+        {items.length > 1 && (
+          <select
+            className="select h-8 max-w-48 rounded-l-md border border-r-0 border-line-strong bg-canvas pl-3 text-sm hover:bg-hover"
+            aria-label="Model for the next attempt"
+            value={model}
+            disabled={retry.isPending}
+            onChange={(event) => setChosen(event.target.value)}
+          >
+            {items.map(({ id, label }) => (
+              <option key={id} value={id}>
+                {label}
+              </option>
+            ))}
+          </select>
+        )}
+        <Button
+          className={items.length > 1 ? "rounded-l-none" : undefined}
+          onClick={() => retry.mutate()}
+          loading={retry.isPending}
+        >
+          <RotateCw size={14} aria-hidden="true" />
+          {retry.isPending ? "Retrying…" : "Retry"}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function Attempts({ runs, current }: { runs: RunView[]; current: string }) {
+  const models = useQuery({ queryKey: ["models"], queryFn: ({ signal }) => getModels(signal) });
+  if (runs.length < 2) return null;
+  return (
+    <nav aria-label="Attempts" className="flex flex-wrap gap-2">
+      {runs.map((run) => (
+        <Link
+          key={run.id}
+          to={`/runs/${run.id}`}
+          aria-current={run.id === current ? "page" : undefined}
+          className={buttonClass(
+            "secondary",
+            "border-line text-muted aria-[current=page]:border-ink aria-[current=page]:text-ink",
+          )}
+        >
+          <Status status={run.status} iconOnly />
+          Attempt {run.attempt}
+          <span className="font-normal text-muted">{modelLabel(models.data, run.model)}</span>
+        </Link>
+      ))}
+    </nav>
+  );
+}
+
+type SideTab = "changes" | "details";
 
 function RunDetail({ runId }: { runId: string }) {
   const queryClient = useQueryClient();
-  const navigate = useNavigate();
   const [sideTab, setSideTab] = useState<SideTab>("changes");
-  const [confirming, setConfirming] = useState(false);
+  const transcript = useRef<TranscriptHandle>(null);
   const stream = useRunStream(runId);
   const runQuery = useQuery({ queryKey: ["run", runId], queryFn: ({ signal }) => getRun(runId, signal) });
   const run = runQuery.data;
-  const taskId = run?.taskId ?? "";
+  const taskId = run?.taskId;
   const task = useQuery({
     queryKey: ["task", taskId],
-    queryFn: ({ signal }) => getTask(taskId, signal),
-    enabled: Boolean(taskId),
+    queryFn: ({ signal }) => getTask(taskId ?? "", signal),
+    enabled: taskId !== undefined,
+    // This page streams only its own run, so poll while another attempt is active.
+    refetchInterval: (query) =>
+      query.state.data?.runs.some(({ id, status }) => id !== runId && !isTerminal(status)) ? 3_000 : false,
   });
   const models = useQuery({ queryKey: ["models"], queryFn: ({ signal }) => getModels(signal) });
   const publicConfig = useQuery({
@@ -106,195 +206,177 @@ function RunDetail({ runId }: { runId: string }) {
     queryFn: ({ signal }) => getPublicConfig(signal),
   });
 
-  const cancel = useMutation({
-    mutationFn: () => cancelRun(runId),
-    onSuccess: ({ status }) => {
-      queryClient.setQueryData<RunView>(["run", runId], (value) => value && { ...value, status });
-      setConfirming(false);
-    },
-    onError: (error) => {
-      if (isApiStatus(error, 409)) void runQuery.refetch();
-    },
-  });
-  const retry = useMutation({
-    mutationFn: () => retryRun(runId),
-    onSuccess: ({ runId: nextRunId }) => void navigate(`/runs/${nextRunId}`),
-  });
-
   useEffect(() => {
     if (!stream.status && !stream.ended) return;
     void queryClient.invalidateQueries({ queryKey: ["run", runId] });
-    if (stream.ended && taskId) {
-      void queryClient.invalidateQueries({ queryKey: ["task", taskId] });
+    // The task lists every attempt, including one queued automatically when this run failed.
+    if (taskId) void queryClient.invalidateQueries({ queryKey: ["task", taskId] });
+    if (stream.ended) {
       void queryClient.invalidateQueries({ queryKey: ["tasks"] });
+      void queryClient.invalidateQueries({ queryKey: ["shell-tasks"] });
     }
   }, [queryClient, runId, stream.status, stream.ended, taskId]);
 
   const status = resolveStatus(stream.status, run?.status);
-  const canCancel = status === "QUEUED" || status === "PROVISIONING" || status === "RUNNING";
   const terminal = status !== undefined && isTerminal(status);
-  const defaultModelId = models.data?.configuredDefault;
-  const hasStreamUsage = stream.usage !== initialState.usage;
-  const usage =
-    terminal && run
-      ? run
-      : hasStreamUsage && run
-        ? {
-            inputTokens: Math.max(run.inputTokens, stream.usage.inputTokens),
-            outputTokens: Math.max(run.outputTokens, stream.usage.outputTokens),
-            cacheReadTokens: Math.max(run.cacheReadTokens, stream.usage.cacheReadTokens),
-            cacheWriteTokens: Math.max(run.cacheWriteTokens, stream.usage.cacheWriteTokens),
-          }
-        : hasStreamUsage
-          ? stream.usage
-          : run;
-  const cost =
-    terminal && run
-      ? run.costUsd
-      : usage
-        ? Math.max(run?.costUsd ?? 0, costUsd(usage, run?.model, defaultModelId))
-        : undefined;
-  const model = modelById(models.data?.items, run?.model);
-  const traceUrl = run?.traceId ? safeTraceUrl(publicConfig.data?.traceUrlTemplate, run.traceId) : null;
+  const diff = useDiff(runId, status);
+  const title = task.data ? firstLine(task.data.prompt) : "Run";
+  const bar = (
+    <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5 text-muted">
+      <Link className="hover:text-ink" to="/">
+        Tasks
+      </Link>
+      <ChevronRight size={14} className="shrink-0" aria-hidden="true" />
+      <span className="truncate text-ink">{title}</span>
+    </nav>
+  );
+
+  if (!run || !status || task.isPending) {
+    return (
+      <Page title="Run" bar={bar}>
+        {runQuery.isError ? (
+          <Empty action={<Button onClick={() => void runQuery.refetch()}>Try again</Button>}>
+            <span role="alert">{requestMessage(runQuery.error, "Could not load the run.")}</span>
+          </Empty>
+        ) : (
+          <Empty>
+            <span role="status">Loading run…</span>
+          </Empty>
+        )}
+      </Page>
+    );
+  }
+
+  const usage = currentUsage(run, stream, terminal);
+  const cost = terminal
+    ? run.costUsd
+    : Math.max(run.costUsd, costUsd(usage, run.model, models.data?.configuredDefault));
+  const label = modelLabel(models.data, run.model);
+  const attempts = task.data?.runs ?? [];
+  const newer = attempts.find(({ attempt, status: other }) => attempt > run.attempt && !isTerminal(other));
+  const canRetry =
+    terminal && task.data && attempts.every(({ id, status: s }) => id === run.id || isTerminal(s));
+  const prompt = task.data?.prompt;
+  const changedFiles = diff.data?.length;
 
   return (
-    <div className="run-page">
-      <Link className="back-link" to={run ? `/tasks/${run.taskId}` : "/"}>
-        <ArrowLeft size={16} aria-hidden="true" /> {run ? "Back to task" : "Home"}
-      </Link>
-      {runQuery.isPending && (
-        <Empty>
-          <span role="status">Loading run…</span>
-        </Empty>
-      )}
-      {runQuery.isError && (
-        <Empty action={<Button onClick={() => void runQuery.refetch()}>Try again</Button>}>
-          <span role="alert">{requestMessage(runQuery.error, "Could not load the run.")}</span>
-        </Empty>
-      )}
-      {run && status && (
-        <>
-          <header className="task-hero">
-            <div className="eyebrow">{model?.label ?? "Agent run"}</div>
-            <h1>{task.data?.prompt ?? `Attempt ${run.attempt}`}</h1>
-            <div className="run-header">
-              <div className="run-metrics">
-                <span role="status">
-                  <StatusPill status={status} />
-                </span>
-                {stream.reconnecting && <span className="text-sm text-muted">Reconnecting…</span>}
-                <Elapsed run={run} status={status} />
-                {usage && <span>{formatTokens(usage.inputTokens + usage.outputTokens)} tokens</span>}
-                {cost !== undefined && <span>{formatCost(cost)}</span>}
-                {run.prUrl && (
-                  <a
-                    className="text-link inline-flex items-center gap-1"
-                    href={run.prUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    Pull request <ExternalLink size={14} />
-                  </a>
-                )}
-              </div>
-              <div className="run-actions">
-                {canCancel && !cancel.isSuccess && !confirming && (
-                  <Button size="sm" variant="danger" onClick={() => setConfirming(true)}>
-                    Cancel run
-                  </Button>
-                )}
-                {cancel.isSuccess && (
-                  <p className="text-sm text-muted" role="status">
-                    Cancelling
-                  </p>
-                )}
-                {terminal && (
-                  <button
-                    className="btn sm"
-                    type="button"
-                    onClick={() => retry.mutate()}
-                    disabled={retry.isPending}
-                  >
-                    {retry.isPending ? "Retrying…" : "Retry"}
-                  </button>
-                )}
-                {terminal && <TryAnotherModel taskId={run.taskId} used={task.data?.models ?? []} />}
-              </div>
+    <Page title={title} bar={bar}>
+      <div className="grid gap-5">
+        <header className="grid gap-4">
+          <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
+            <h1 className="line-clamp-2 max-w-[60ch] min-w-0 flex-1 basis-80 text-xl wrap-anywhere">
+              {title}
+            </h1>
+            <div className="flex flex-wrap items-center gap-2">
+              {(status === "QUEUED" || status === "PROVISIONING" || status === "RUNNING") && (
+                <CancelControl runId={runId} onStale={() => void runQuery.refetch()} />
+              )}
+              {canRetry && <RetryControl run={run} />}
+              {run.prUrl && (
+                <a className={buttonClass("primary")} href={run.prUrl} target="_blank" rel="noreferrer">
+                  <GitPullRequestDraft size={14} aria-hidden="true" />
+                  Open pull request {pullRequestNumber(run.prUrl)}
+                </a>
+              )}
             </div>
-            {canCancel && confirming && (
-              <div className="panel flex flex-wrap items-center gap-3">
-                <p>Stop this agent? It won't open a pull request.</p>
-                <Button size="sm" onClick={() => setConfirming(false)} disabled={cancel.isPending}>
-                  Keep running
-                </Button>
-                <Button size="sm" variant="danger" onClick={() => cancel.mutate()} loading={cancel.isPending}>
-                  {cancel.isPending ? "Cancelling…" : "Cancel run"}
-                </Button>
-              </div>
+          </div>
+          <dl className="grid grid-cols-2 gap-x-8 gap-y-3 sm:flex sm:flex-wrap">
+            <Fact label="Status">
+              <span role="status" className="flex items-center gap-2">
+                <Status status={status} />
+                {stream.reconnecting && !stream.ended && <span className="text-muted">Reconnecting…</span>}
+              </span>
+            </Fact>
+            {task.data && (
+              <>
+                <Fact label="Repository">{task.data.repo}</Fact>
+                <Fact label="Base branch">
+                  <code>{task.data.baseBranch}</code>
+                </Fact>
+              </>
             )}
-            {(cancel.isError || retry.isError) && (
-              <p role="alert">
-                {requestMessage(cancel.error ?? retry.error, "Could not update the run. Try again.")}
+            <Fact label="Model">{label}</Fact>
+            <Fact label="Time">
+              <Elapsed run={run} status={status} />
+            </Fact>
+            <Fact label="Tokens">{formatTokens(usage.inputTokens + usage.outputTokens)}</Fact>
+            <Fact label="Cost">{formatCost(cost)}</Fact>
+            <Fact label="Created">{relativeTime(run.createdAt)}</Fact>
+          </dl>
+          <Attempts runs={attempts} current={run.id} />
+          {run.errorMessage && (
+            <div className="flex gap-2 rounded-lg border border-bad/40 px-4 py-3 text-sm">
+              <CircleAlert size={15} className="mt-0.5 shrink-0 text-bad" aria-hidden="true" />
+              <p className="min-w-0 wrap-anywhere">
+                {run.errorMessage}
+                {newer && (
+                  <>
+                    {" "}
+                    <Link className="font-medium underline underline-offset-4" to={`/runs/${newer.id}`}>
+                      Go to attempt {newer.attempt}
+                    </Link>
+                  </>
+                )}
+              </p>
+            </div>
+          )}
+        </header>
+
+        <RunTimeline
+          run={run}
+          status={status}
+          items={stream.items}
+          onSelect={(item) => transcript.current?.reveal(item)}
+        />
+
+        <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+          <section className="min-w-0 overflow-hidden rounded-lg border" aria-labelledby="transcript-title">
+            <h2 id="transcript-title" className="flex h-10 items-center border-b px-4 text-sm font-medium">
+              Transcript
+            </h2>
+            {prompt && (prompt.trim() !== title || title.length > 60) && (
+              <p className="max-h-40 overflow-auto border-b bg-sunken px-4 py-3 text-sm wrap-anywhere whitespace-pre-wrap">
+                {prompt}
               </p>
             )}
-          </header>
-
-          <div className="run-layout">
-            <section className="chat" aria-label="Run transcript">
-              {task.data?.prompt && <div className="bubble user">{task.data.prompt}</div>}
-              <Transcript items={stream.items} drafts={stream.drafts} status={status} ended={stream.ended} />
-            </section>
-            <aside className="side-panel">
-              <div className="tabs" role="tablist" aria-label="Run details">
-                {(["changes", "pull-request", "details"] as const).map((value) => (
-                  <button
-                    type="button"
-                    key={value}
-                    role="tab"
-                    aria-selected={sideTab === value}
-                    onClick={() => setSideTab(value)}
-                  >
-                    {value === "pull-request" ? "Pull request" : value === "changes" ? "Changes" : "Details"}
-                  </button>
-                ))}
-              </div>
-              <div className="side-content">
-                {sideTab === "changes" && <DiffView runId={runId} status={status} />}
-                {sideTab === "pull-request" && (
-                  <div className="grid gap-3">
-                    {run.prUrl ? (
-                      <a className="btn primary" href={run.prUrl} target="_blank" rel="noreferrer">
-                        Open pull request <ExternalLink size={14} />
-                      </a>
-                    ) : (
-                      <Empty>
-                        {terminal
-                          ? "This run did not open a pull request."
-                          : "The pull request appears when the run finishes."}
-                      </Empty>
-                    )}
-                    {run.resultBranch && (
-                      <p className="break-anywhere text-muted">
-                        Branch <code>{run.resultBranch}</code>
-                      </p>
-                    )}
-                  </div>
-                )}
-                {sideTab === "details" && (
+            <Transcript
+              ref={transcript}
+              items={stream.items}
+              drafts={stream.drafts}
+              status={status}
+              ended={stream.ended}
+            />
+          </section>
+          <section className="min-w-0 overflow-hidden rounded-lg border" aria-label="Result">
+            <Tabs<SideTab>
+              label="Result"
+              tabs={[
+                { value: "changes", label: changedFiles ? `Changes (${changedFiles})` : "Changes" },
+                { value: "details", label: "Details" },
+              ]}
+              value={sideTab}
+              onChange={setSideTab}
+            >
+              {(tab) =>
+                tab === "changes" ? (
+                  <DiffView diff={diff} terminal={terminal} />
+                ) : (
                   <RunDetails
                     run={run}
                     usage={usage}
                     cost={cost}
-                    modelLabel={model?.label ?? "Default"}
-                    traceUrl={traceUrl}
+                    modelLabel={label}
+                    traceUrl={
+                      run.traceId ? safeTraceUrl(publicConfig.data?.traceUrlTemplate, run.traceId) : null
+                    }
                   />
-                )}
-              </div>
-            </aside>
-          </div>
-        </>
-      )}
-    </div>
+                )
+              }
+            </Tabs>
+          </section>
+        </div>
+      </div>
+    </Page>
   );
 }
 

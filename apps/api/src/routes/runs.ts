@@ -5,7 +5,7 @@ import type { ApiDeps } from "../app.ts";
 import { authenticatedUser } from "../auth.ts";
 import { sendError } from "../errors.ts";
 import type { ApiMetrics } from "../metrics.ts";
-import { cancelRun, eventsPage, getOwnedRun, retryRun } from "../queries.ts";
+import { cancelRun, eventsPage, getOwnedRun } from "../queries.ts";
 import { toRunView } from "../views.ts";
 
 const RunParams = z.object({ id: z.uuid() });
@@ -38,17 +38,6 @@ export function registerRunRoutes(
       metrics?.runsTerminal.inc({ status: "CANCELLED", error_code: "none" });
     }
     return reply.code(202).send({ status: result.status } satisfies CancelResult);
-  });
-
-  app.post("/v1/runs/:id/retry", async (request, reply) => {
-    const { id: ownerId } = authenticatedUser(request);
-    const { id } = RunParams.parse(request.params);
-    const result = await retryRun(pool, ownerId, id, config.enableDevLogin);
-    if (result.kind === "repo_not_allowed")
-      return sendError(reply, "repo_not_allowed", "this repository is not available");
-    if (result.kind === "not_found") return sendError(reply, "not_found", "run not found");
-    if (result.kind === "conflict") return sendError(reply, "conflict", result.message);
-    return reply.code(201).send({ runId: result.runId, runIds: result.runIds });
   });
 
   app.get("/v1/runs/:id/events", async (request, reply) => {

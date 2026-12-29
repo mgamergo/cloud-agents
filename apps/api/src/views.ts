@@ -44,7 +44,7 @@ export function toRunView(row: RunRow, defaultModel = DEFAULT_AGENT_MODEL): RunV
   };
 }
 
-function taskFields(row: TaskRow): Omit<TaskView, "latestRun" | "runs" | "models"> {
+function taskFields(row: TaskRow): Omit<TaskView, "latestRun"> {
   return {
     id: row.taskViewId,
     repo: row.repo,
@@ -54,31 +54,16 @@ function taskFields(row: TaskRow): Omit<TaskView, "latestRun" | "runs" | "models
   };
 }
 
-function compareRuns(a: RunView, b: RunView): number {
-  return a.attempt - b.attempt || a.id.localeCompare(b.id);
-}
-
-function taskRunFields(rows: RunRow[], defaultModel: string) {
-  const runs = rows.map((row) => toRunView(row, defaultModel)).sort(compareRuns);
-  const models: (string | null)[] = [];
-  for (const run of runs) if (!models.includes(run.model)) models.push(run.model);
-  return { runs, models };
-}
-
-/** Combines a task and all its runs for the task list. */
-export function toTaskView(row: TaskRow, rows: RunRow[], defaultModel = DEFAULT_AGENT_MODEL): TaskView {
-  const { runs, models } = taskRunFields(rows, defaultModel);
-  const latestRun = runs.at(-1);
-  if (!latestRun) throw new Error("task has no runs");
-  return { ...taskFields(row), latestRun, runs, models };
+/** Combines a task and its latest run for the task list. */
+export function toTaskView(row: TaskRow & RunRow, defaultModel = DEFAULT_AGENT_MODEL): TaskView {
+  return { ...taskFields(row), latestRun: toRunView(row, defaultModel) };
 }
 
 /** Combines a task and its attempt history for the detail endpoint. */
 export function toTaskDetailView(
   row: TaskRow,
-  rows: RunRow[],
+  runs: RunRow[],
   defaultModel = DEFAULT_AGENT_MODEL,
 ): TaskDetailView {
-  const { runs, models } = taskRunFields(rows, defaultModel);
-  return { ...taskFields(row), runs, models };
+  return { ...taskFields(row), runs: runs.map((run) => toRunView(run, defaultModel)) };
 }

@@ -2,6 +2,7 @@ import type { RunEvent } from "@ca/contracts";
 import { describe, expect, it } from "vitest";
 import { initialState, reducer, resolveStatus } from "./reducer";
 
+const at = Date.parse("2026-11-28T08:00:00.000Z");
 const envelope = { runId: "b32a32c9-53fc-43d7-b742-33f98bb91c33", ts: "2026-11-28T08:00:00.000Z" };
 const log = (seq: number): RunEvent => ({
   ...envelope,
@@ -53,7 +54,7 @@ describe("transcript reducer", () => {
       ],
     });
     expect(final.drafts).toEqual({});
-    expect(final.items).toEqual([{ kind: "message", messageId: "m1", text: "Hello!" }]);
+    expect(final.items).toEqual([{ kind: "message", at, messageId: "m1", text: "Hello!" }]);
     expect(draft.drafts).toEqual({ m1: "Hello" });
   });
 
@@ -85,15 +86,16 @@ describe("transcript reducer", () => {
       ],
     });
     expect(resolved.items).toHaveLength(3);
-    expect(resolved.items[0]).toEqual({ kind: "tool", ...call, result });
+    expect(resolved.items[0]).toEqual({ kind: "tool", at, ...call, result: { at, ...result } });
     expect(resolved.items[2]).toEqual({
       kind: "tool",
+      at,
       toolUseId: "unknown",
       name: "unknown tool",
       input: null,
-      result,
+      result: { at, ...result },
     });
-    expect(pending.items[0]).toEqual({ kind: "tool", ...call });
+    expect(pending.items[0]).toEqual({ kind: "tool", at, ...call });
   });
 
   it("sums all usage counters", () => {
@@ -120,7 +122,7 @@ describe("transcript reducer", () => {
     });
     expect(state.lastSeq).toBe(1_000);
     expect(state.items).toHaveLength(1_000);
-    expect(state.items[999]).toEqual({ kind: "log", seq: 1_000, level: "info", message: "1000" });
+    expect(state.items[999]).toEqual({ kind: "log", at, seq: 1_000, level: "info", message: "1000" });
     expect(initialState.items).toEqual([]);
   });
 });

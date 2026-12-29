@@ -142,7 +142,7 @@ export function githubRest(reposDir: string, appCredential: string) {
     const key = createHash("sha256")
       .update(JSON.stringify([head, base]))
       .digest("hex");
-    const number = Number.parseInt(key.slice(0, 12), 16);
+    const number = Number.parseInt(key.slice(0, 5), 16);
     const pr = {
       ...input.data,
       number,

@@ -3,8 +3,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter, Outlet, Route, Routes } from "react-router";
 import { expect, it } from "vitest";
-import { endSession } from "./DashboardContent";
-import { DashboardPage } from "./DashboardPage";
+import { endSession } from "../components/AppShell";
+import { TasksPage } from "./TasksPage";
 
 it("disables Load more while a dashboard refresh is in flight", async () => {
   const client = new QueryClient();
@@ -29,7 +29,7 @@ it("disables Load more while a dashboard refresh is in flight", async () => {
         <MemoryRouter>
           <Routes>
             <Route element={<Outlet context={{ id: "dev:viewer", name: "Viewer" }} />}>
-              <Route index element={<DashboardPage />} />
+              <Route index element={<TasksPage />} />
             </Route>
           </Routes>
         </MemoryRouter>

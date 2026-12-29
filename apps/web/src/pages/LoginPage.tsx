@@ -5,8 +5,9 @@ import { lazy, Suspense, useState } from "react";
 import { useNavigate } from "react-router";
 import { devLogin, getPublicConfig, meQuery, requestMessage } from "../api";
 import { clerkConfig } from "../clerk";
+import { BrandMark } from "../components/Brand";
 import { Button } from "../ui/Button";
-import { Field } from "../ui/Field";
+import { Field, inputClass } from "../ui/Field";
 
 const ClerkLogin = lazy(() => import("./ClerkLogin").then((module) => ({ default: module.ClerkLogin })));
 
@@ -30,19 +31,25 @@ export function LoginPage() {
   });
 
   return (
-    <main className="login-page">
-      <section className="panel login-panel" aria-labelledby="login-title">
-        <h1 id="login-title">Cloud Agents</h1>
-        <p className="text-muted">Sign in to hand coding tasks to agents.</p>
+    <main className="grid min-h-dvh place-items-center px-4 py-12">
+      <section className="grid w-full max-w-sm gap-6" aria-labelledby="login-title">
+        <div className="grid gap-4">
+          <BrandMark size={28} />
+          <h1 id="login-title" className="text-xl">
+            Sign in to Cloud Agents
+          </h1>
+        </div>
         {clerkConfig && (
           <Suspense fallback={<p role="status">Loading sign-in…</p>}>
             <ClerkLogin jwtTemplate={clerkConfig.jwtTemplate} onLoggedIn={completeLogin} />
           </Suspense>
         )}
-        {clerkConfig && devEnabled && <div className="login-divider">Development sign-in</div>}
+        {clerkConfig && devEnabled && (
+          <p className="border-t pt-6 text-sm text-muted">Or use development sign-in.</p>
+        )}
         {devEnabled && (
           <form
-            className="grid gap-6"
+            className="grid gap-4"
             onSubmit={(event) => {
               event.preventDefault();
               if (login.isPending) return;
@@ -57,11 +64,12 @@ export function LoginPage() {
             <Field
               id="display-name"
               label="Display name"
-              hint="This development sign-in only asks for a display name."
+              hint="Development sign-in needs no password."
               error={validationError}
             >
               <input
                 id="display-name"
+                className={inputClass}
                 name="name"
                 autoComplete="name"
                 aria-describedby={
@@ -78,10 +86,12 @@ export function LoginPage() {
               />
             </Field>
             {login.isError && (
-              <p role="alert">{requestMessage(login.error, "Could not sign in. Try again.")}</p>
+              <p role="alert" className="text-sm text-bad">
+                {requestMessage(login.error, "Could not sign in. Try again.")}
+              </p>
             )}
             <Button
-              className="w-full"
+              className="h-9 w-full"
               type="submit"
               variant="primary"
               loading={login.isPending}
@@ -91,8 +101,23 @@ export function LoginPage() {
             </Button>
           </form>
         )}
-        {!devEnabled && !clerkConfig && (
-          <p className="text-muted">
+        {config.isPending && !clerkConfig && (
+          <p role="status" className="text-sm text-muted">
+            Loading sign-in…
+          </p>
+        )}
+        {config.isError && !clerkConfig && (
+          <div className="grid justify-items-start gap-3">
+            <p role="alert" className="text-sm text-bad">
+              {requestMessage(config.error, "Could not load sign-in.")}
+            </p>
+            <Button onClick={() => void config.refetch()} loading={config.isFetching}>
+              Try again
+            </Button>
+          </div>
+        )}
+        {config.data && !devEnabled && !clerkConfig && (
+          <p className="text-sm text-muted">
             Sign-in isn't set up on this deployment. Configure Clerk or enable development sign-in.
           </p>
         )}

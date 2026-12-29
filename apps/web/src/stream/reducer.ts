@@ -1,18 +1,25 @@
 import type { RunEvent, RunStatus } from "@ca/contracts";
 import { TRANSITIONS } from "@ca/contracts";
 
-export type Item =
+export type ToolResult = {
+  /** When the result arrived, in epoch milliseconds. */
+  at: number;
+  output: string;
+  isError: boolean;
+  truncated: boolean;
+  exitCode?: number | null;
+};
+
+/** One transcript entry. `at` is the event time in epoch milliseconds; order always follows the stream. */
+export type Item = { at: number } & (
   | { kind: "message"; messageId: string; text: string }
-  | {
-      kind: "tool";
-      toolUseId: string;
-      name: string;
-      input: unknown;
-      result?: { output: string; isError: boolean; truncated: boolean };
-    }
+  | { kind: "tool"; toolUseId: string; name: string; input: unknown; result?: ToolResult }
   | { kind: "log"; seq: number; level: "info" | "warn" | "error"; message: string }
   | { kind: "error"; seq: number; code: string; message: string }
-  | { kind: "done"; summary: string; changedFiles: string[] };
+  | { kind: "done"; summary: string; changedFiles: string[] }
+);
+
+export type ToolItem = Extract<Item, { kind: "tool" }>;
 
 export type Usage = {
   inputTokens: number;
@@ -76,6 +83,7 @@ export function reducer(state: StreamState, action: Action): StreamState {
   for (const event of action.events) {
     if (event.seq <= lastSeq) continue;
     lastSeq = event.seq;
+    const at = Date.parse(event.ts);
 
     switch (event.type) {
       case "message.delta": {
@@ -96,14 +104,15 @@ export function reducer(state: StreamState, action: Action): StreamState {
           delete updatedDrafts[event.payload.messageId];
         }
         updatedItems ??= [...items];
-        updatedItems.push({ kind: "message", ...event.payload });
+        updatedItems.push({ kind: "message", at, ...event.payload });
         break;
       case "tool.call":
         updatedItems ??= [...items];
-        updatedItems.push({ kind: "tool", ...event.payload });
+        updatedItems.push({ kind: "tool", at, ...event.payload });
         break;
       case "tool.result": {
-        const { toolUseId, ...result } = event.payload;
+        const { toolUseId, ...payload } = event.payload;
+        const result = { at, ...payload };
         const index = (updatedItems ?? items).findLastIndex(
           (item) => item.kind === "tool" && item.toolUseId === toolUseId,
         );
@@ -112,23 +121,23 @@ export function reducer(state: StreamState, action: Action): StreamState {
         if (tool?.kind === "tool") {
           updatedItems[index] = { ...tool, result };
         } else {
-          updatedItems.push({ kind: "tool", toolUseId, name: "unknown tool", input: null, result });
+          updatedItems.push({ kind: "tool", at, toolUseId, name: "unknown tool", input: null, result });
         }
         break;
       }
       case "log":
         updatedItems ??= [...items];
-        updatedItems.push({ kind: "log", seq: event.seq, ...event.payload });
+        updatedItems.push({ kind: "log", at, seq: event.seq, ...event.payload });
         break;
       case "error": {
         const { code, message } = event.payload;
         updatedItems ??= [...items];
-        updatedItems.push({ kind: "error", seq: event.seq, code, message });
+        updatedItems.push({ kind: "error", at, seq: event.seq, code, message });
         break;
       }
       case "done":
         updatedItems ??= [...items];
-        updatedItems.push({ kind: "done", ...event.payload });
+        updatedItems.push({ kind: "done", at, ...event.payload });
         break;
       case "usage":
         updatedUsage ??= { ...usage };

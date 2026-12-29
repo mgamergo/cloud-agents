@@ -1,9 +1,9 @@
-import type { RunView } from "@ca/contracts";
+import type { RunView, TaskDetailView } from "@ca/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { expect, it } from "vitest";
-import { RunDetails, safeTraceUrl } from "./RunDetails";
+import { RunDetails, safeTraceUrl } from "../run/RunDetails";
 import { RunPage } from "./RunPage";
 
 it("renders run status in a polite live region", () => {
@@ -29,7 +29,16 @@ it("renders run status in a polite live region", () => {
     startedAt: "2026-11-28T08:00:00.000Z",
     finishedAt: "2026-11-28T08:01:00.000Z",
   };
+  const task: TaskDetailView = {
+    id: run.taskId,
+    repo: "owner/repo",
+    baseBranch: "main",
+    prompt: "Update the tests",
+    createdAt: run.createdAt,
+    runs: [run],
+  };
   client.setQueryData(["run", run.id], run);
+  client.setQueryData(["task", task.id], task);
 
   try {
     const html = renderToStaticMarkup(
@@ -41,7 +50,7 @@ it("renders run status in a polite live region", () => {
         </MemoryRouter>
       </QueryClientProvider>,
     );
-    expect(html).toMatch(/role="status"><span [^>]*><span [^>]*aria-hidden="true"[^>]*><\/span>Succeeded/);
+    expect(html).toMatch(/<span role="status"[^>]*>(?:(?!<\/dd>).)*Succeeded/);
   } finally {
     client.clear();
   }
@@ -76,7 +85,7 @@ function telemetryRun(): RunView {
   };
 }
 
-it("renders live cache, budget, phase, and trace telemetry", () => {
+it("renders live cache, budget, and trace telemetry", () => {
   const html = renderToStaticMarkup(
     <RunDetails
       run={telemetryRun()}
@@ -87,20 +96,18 @@ it("renders live cache, budget, phase, and trace telemetry", () => {
     />,
   );
 
-  expect(html).toContain("<b>$12.35</b>cost");
-  expect(html).toContain("<b>1.2k</b>input tokens");
-  expect(html).toContain("<b>800</b>output tokens");
-  expect(html).toContain("<b>600</b>cache read tokens");
-  expect(html).toContain("<b>400</b>cache write tokens");
-  expect(html).toContain("<b>27%</b>cache hit rate");
-  expect(html).toContain("<b>2k / 10k</b>token budget");
+  const text = html.replace(/<[^>]+>/g, "");
+  expect(text).toContain("Cost$12.35");
+  expect(text).toContain("Input tokens1.2k");
+  expect(text).toContain("Output tokens800");
+  expect(text).toContain("Cache read tokens600");
+  expect(text).toContain("Cache write tokens400");
+  expect(text).toContain("Cache hit rate27%");
+  expect(text).toContain("Token budget2k of 10k");
   expect(html).toContain('style="width:20%"');
-  expect(html).toContain("<b>30 s</b>queue wait");
-  expect(html).toContain("<b>3 m 00 s</b>execution");
-  expect(html).toContain("<b>30 s</b>finalize");
   expect(html).toContain("<code>0123456789ab</code>");
   expect(html).toContain(`href="https://grafana.example.com/traces/${traceId}"`);
-  expect(html).toContain("View trace");
+  expect(html).toContain("Open trace");
 });
 
 it("renders a trace id without a link unless the template is a safe http URL", () => {
@@ -111,12 +118,12 @@ it("renders a trace id without a link unless the template is a safe http URL", (
   const html = renderToStaticMarkup(
     <RunDetails
       run={telemetryRun()}
-      usage={undefined}
-      cost={undefined}
+      usage={telemetryRun()}
+      cost={0}
       modelLabel="Qwen4 35B"
       traceUrl={null}
     />,
   );
   expect(html).toContain("<code>0123456789ab</code>");
-  expect(html).not.toContain("View trace");
+  expect(html).not.toContain("Open trace");
 });

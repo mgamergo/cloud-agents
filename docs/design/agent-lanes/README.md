@@ -1,5 +1,8 @@
 # Agent lanes: control plane redesign
 
+> Superseded by [ADR 0011](../../adr/0011-one-active-run-per-task.md). These mockups show several models running at
+> once, which the app no longer does. They are kept as a record.
+
 Static mockups for the parallel-agents control plane. Open the `.html` files in a browser, or see the
 `.png` captures at 1440px wide. They are references for layout, tokens, and copy, not code to copy.
 

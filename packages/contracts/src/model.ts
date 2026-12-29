@@ -11,8 +11,6 @@ export type ModelCatalogEntry = {
   id: string;
   label: string;
   blurb: string;
-  /** Hex color used as the model's identity across the control plane. */
-  hue: string;
   /** USD per million input tokens. */
   inputPerMTok: number;
   /** USD per million output tokens. */
@@ -26,7 +24,6 @@ function entry(
   id: string,
   label: string,
   blurb: string,
-  hue: string,
   inputPerMTok: number,
   outputPerMTok: number,
   cache: Pick<ModelCatalogEntry, "cacheReadPerMTok" | "cacheWritePerMTok"> = {
@@ -34,12 +31,12 @@ function entry(
     cacheWritePerMTok: 0,
   },
 ): ModelCatalogEntry {
-  return { id, label, blurb, hue, inputPerMTok, outputPerMTok, ...cache };
+  return { id, label, blurb, inputPerMTok, outputPerMTok, ...cache };
 }
 
 /** Models the control plane knows how to present and price. OpenRouter prices were captured in USD. */
 export const MODEL_CATALOG = [
-  entry("qwen/qwen4-35b-a3b", "Qwen4 35B", "Alibaba's open mixture-of-experts model", "#7C5CFF", 0.06, 0.36, {
+  entry("qwen/qwen4-35b-a3b", "Qwen4 35B", "Alibaba's open mixture-of-experts model", 0.06, 0.36, {
     cacheReadPerMTok: 0.003,
     cacheWritePerMTok: 0,
   }),
@@ -47,42 +44,27 @@ export const MODEL_CATALOG = [
     "deepseek/deepseek-v4.1-flash",
     "DeepSeek V4.1 Flash",
     "DeepSeek's fast model, with a 1M-token context",
-    "#2F7BFF",
     0.05,
     0.48,
     { cacheReadPerMTok: 0.018, cacheWritePerMTok: 0 },
   ),
-  entry("google/gemma-4-26b-a4b-it", "Gemma 4 26B", "Google's open model", "#F2A516", 0.068, 0.225, {
+  entry("google/gemma-4-26b-a4b-it", "Gemma 4 26B", "Google's open model", 0.068, 0.225, {
     cacheReadPerMTok: 0.0375,
     cacheWritePerMTok: 0,
   }),
-  entry(
-    "z-ai/glm-5.3-flash",
-    "GLM 5.3 Flash",
-    "Z.ai's fast model, with a 1M-token context",
-    "#12B886",
-    0.15,
-    0.5,
-    {
-      cacheReadPerMTok: 0.03,
-      cacheWritePerMTok: 0,
-    },
-  ),
-  entry(
-    "mistralai/mistral-small-2603",
-    "Mistral Small",
-    "Mistral's small general-purpose model",
-    "#FF6B3D",
-    0.15,
-    0.6,
-    { cacheReadPerMTok: 0.015, cacheWritePerMTok: 0 },
-  ),
-  entry("openai/gpt-oss-120b", "gpt-oss 120B", "OpenAI's open-weight model", "#475467", 0.09, 0.36),
+  entry("z-ai/glm-5.3-flash", "GLM 5.3 Flash", "Z.ai's fast model, with a 1M-token context", 0.15, 0.5, {
+    cacheReadPerMTok: 0.03,
+    cacheWritePerMTok: 0,
+  }),
+  entry("mistralai/mistral-small-2603", "Mistral Small", "Mistral's small general-purpose model", 0.15, 0.6, {
+    cacheReadPerMTok: 0.015,
+    cacheWritePerMTok: 0,
+  }),
+  entry("openai/gpt-oss-120b", "gpt-oss 120B", "OpenAI's open-weight model", 0.09, 0.36),
   entry(
     DEFAULT_AGENT_MODEL,
     "Claude Opus 5.5",
     "Anthropic's most capable model",
-    "#D97757",
     4,
     20,
     // Claude prompt caching: cache reads are 0.1x input and 5-minute writes 1.25x input.

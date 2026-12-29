@@ -38,10 +38,6 @@ function firstPage(status: RunStatus): TaskList {
           startedAt: timestamp,
           finishedAt: null,
         },
-        get runs() {
-          return [this.latestRun];
-        },
-        models: [null],
       },
     ],
     nextCursor: cursor,

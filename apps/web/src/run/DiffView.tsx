@@ -1,9 +1,10 @@
 import type { RunStatus } from "@ca/contracts";
 import { isTerminal } from "@ca/contracts";
 import { useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { ChevronRight } from "lucide-react";
 import { getDiff, isApiStatus, requestMessage } from "../api";
 import { Button } from "../ui/Button";
+import { cn } from "../ui/cn";
 import { Empty } from "../ui/Empty";
 
 type DiffLine = {
@@ -112,18 +113,38 @@ export function parseDiff(text: string): DiffFile[] {
   return files;
 }
 
+/** The run's diff, or null while it has none. Polls until the run ends, since the diff is uploaded late. */
+export function useDiff(runId: string, status: RunStatus | undefined) {
+  const terminal = status !== undefined && isTerminal(status);
+  return useQuery({
+    queryKey: ["diff", runId, terminal],
+    queryFn: async ({ signal }) => {
+      try {
+        return parseDiff(await getDiff(runId, signal));
+      } catch (error) {
+        if (isApiStatus(error, 404)) return null;
+        throw error;
+      }
+    },
+    // The agent's patch is stored when the run starts finalizing.
+    enabled: terminal || status === "FINALIZING",
+    refetchInterval: (query) => (!terminal && query.state.data === null ? 2_000 : false),
+  });
+}
+
+function countLines(file: DiffFile, kind: DiffLine["kind"]): number {
+  return file.hunks.reduce((sum, hunk) => sum + hunk.lines.filter((line) => line.kind === kind).length, 0);
+}
+
 function OperationNote({ file }: { file: DiffFile }) {
   switch (file.operation.kind) {
     case "added":
-      return <span className="text-sm text-muted">Added</span>;
+      return "New file";
     case "deleted":
-      return <span className="text-sm text-muted">Deleted</span>;
+      return "Deleted";
     case "renamed":
       return (
-        <span
-          className="text-sm text-muted"
-          title={file.similarity === undefined ? undefined : `${file.similarity}% similar`}
-        >
+        <span title={file.similarity === undefined ? undefined : `${file.similarity}% similar`}>
           Renamed from <code>{file.operation.from}</code>
         </span>
       );
@@ -132,29 +153,78 @@ function OperationNote({ file }: { file: DiffFile }) {
   }
 }
 
-export function DiffView({ runId, status }: { runId: string; status: RunStatus }) {
-  const terminal = isTerminal(status);
-  const diff = useQuery({
-    queryKey: ["diff", runId, terminal],
-    queryFn: async ({ signal }) => {
-      try {
-        return await getDiff(runId, signal);
-      } catch (error) {
-        if (isApiStatus(error, 404)) return null;
-        throw error;
-      }
-    },
-    refetchInterval: (query) => (!terminal && query.state.data === null ? 2_000 : false),
-  });
-  const files = useMemo(() => parseDiff(diff.data ?? ""), [diff.data]);
+function DiffFileView({ file }: { file: DiffFile }) {
+  return (
+    <details open className="group border-b last:border-b-0">
+      <summary className="sticky top-0 flex min-h-9 items-center gap-2 bg-sunken px-4 py-1.5 text-sm group-open:border-b">
+        <ChevronRight
+          size={14}
+          aria-hidden="true"
+          className="shrink-0 text-muted transition-transform group-open:rotate-90"
+        />
+        <code className="min-w-0 wrap-anywhere">{file.path}</code>
+        <span className="text-xs text-muted">
+          <OperationNote file={file} />
+        </span>
+        <span className="ml-auto flex shrink-0 gap-2 font-mono text-xs">
+          <span className="text-ok">+{countLines(file, "add")}</span>
+          <span className="text-bad">−{countLines(file, "remove")}</span>
+        </span>
+      </summary>
+      {file.hunks.length === 0 ? (
+        <p className="px-4 py-2 text-xs text-muted">No text changes.</p>
+      ) : (
+        <section className="overflow-x-auto" aria-label={`Changes to ${file.path}`}>
+          <div className="min-w-max font-mono text-xs/5">
+            {file.hunks.map((hunk) => (
+              <div key={hunk.offset}>
+                <div className="px-4 py-1 text-muted">{hunk.header}</div>
+                {hunk.lines.map((line) => (
+                  <div
+                    key={line.offset}
+                    className={cn(
+                      "grid grid-cols-[4ch_4ch_2ch_1fr] pr-4 whitespace-pre",
+                      line.kind === "add" && "bg-ok/12",
+                      line.kind === "remove" && "bg-bad/10",
+                      line.kind === "note" && "text-muted",
+                    )}
+                  >
+                    <span className="text-right text-muted/80 select-none" aria-hidden="true">
+                      {line.old}
+                    </span>
+                    <span className="text-right text-muted/80 select-none" aria-hidden="true">
+                      {line.next}
+                    </span>
+                    <span
+                      className={cn(
+                        "text-center",
+                        line.kind === "add" && "text-ok",
+                        line.kind === "remove" && "text-bad",
+                      )}
+                    >
+                      {line.text[0]}
+                    </span>
+                    <code className="text-[1em]">{line.text.slice(1)}</code>
+                  </div>
+                ))}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+    </details>
+  );
+}
 
-  if (diff.isPending)
+export function DiffView({ diff, terminal }: { diff: ReturnType<typeof useDiff>; terminal: boolean }) {
+  if (diff.isLoading) {
     return (
       <Empty>
-        <span role="status">Loading diff…</span>
+        <span role="status">Loading changes…</span>
       </Empty>
     );
-  if (diff.isError)
+  }
+  if (diff.isError) {
     return (
       <Empty
         action={
@@ -163,49 +233,19 @@ export function DiffView({ runId, status }: { runId: string; status: RunStatus }
           </Button>
         }
       >
-        <span role="alert">{requestMessage(diff.error, "Could not load the diff.")}</span>
+        <span role="alert">{requestMessage(diff.error, "Could not load the changes.")}</span>
       </Empty>
     );
-  if (files.length === 0)
+  }
+  if (!diff.data?.length) {
     return (
-      <Empty>
-        {diff.data === null && !terminal ? "Waiting for the diff…" : "The agent made no changes."}
-      </Empty>
+      <Empty>{terminal ? "This run has no changes." : "Changes appear here when the agent finishes."}</Empty>
     );
-
+  }
   return (
-    <div className="grid gap-4">
-      {files.map((file) => (
-        <section className="panel diff-file" key={file.offset} aria-label={file.path}>
-          <h3>
-            <code>{file.path}</code> <OperationNote file={file} />
-          </h3>
-          {file.hunks.length === 0 && file.operation.kind === "modified" && (
-            <p className="diff-note">No text changes.</p>
-          )}
-          {file.hunks.length > 0 && (
-            <section className="diff-scroll" aria-label={`Changes to ${file.path}`}>
-              <div className="diff-content">
-                {file.hunks.map((hunk) => (
-                  <div key={hunk.offset}>
-                    <div className="diff-hunk">{hunk.header}</div>
-                    {hunk.lines.map((line) => (
-                      <div key={line.offset} className="diff-line" data-kind={line.kind}>
-                        <span className="diff-gutter" aria-hidden="true">
-                          {line.old}
-                        </span>
-                        <span className="diff-gutter" aria-hidden="true">
-                          {line.next}
-                        </span>
-                        <code>{line.text}</code>
-                      </div>
-                    ))}
-                  </div>
-                ))}
-              </div>
-            </section>
-          )}
-        </section>
+    <div className="max-h-[max(420px,calc(100dvh-420px))] overflow-y-auto">
+      {diff.data.map((file) => (
+        <DiffFileView key={file.offset} file={file} />
       ))}
     </div>
   );
