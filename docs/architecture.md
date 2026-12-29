@@ -16,7 +16,7 @@ browser in real time, and ends with a draft pull request.
 | **Sandbox** (one per run, `sandbox/`) | Runs the adapter and the agent loop over a clone of the repo | `/workspace`, until the diff is uploaded |
 | **Credential proxy** (`apps/proxy`) | The sandbox's only way out: injects the model key, serves read-only git, meters tokens | Per-run usage counters, in Postgres |
 | **Run gateway** (`apps/gateway`) | Accepts the sandbox's outbound WebSocket, writes events to Redis, takes artifact uploads | None |
-| **Redis Streams** | Hot path: per-run live fan-out, plus a sharded work queue for persistence | Recent events (hours) |
+| **Redis Streams** | Hot path: per-run live events, plus a sharded work queue for persistence | Recent events (hours) |
 | **Persistor** × N (`apps/persistor`) | Drains the work streams into Postgres idempotently | None |
 | **Object storage** (S3; SeaweedFS locally) | Diffs and full transcripts | Blobs |
 | **GitHub** (via a GitHub App) | Receives a branch and a draft PR | Repos |
@@ -54,18 +54,35 @@ CANCELLED ◀─destroyed── CANCELLING ◀┘        └──▶ TIMED_OUT
                 (any non-terminal state can also go to FAILED)
 ```
 
+A task has one active run at a time. Retrying creates the next attempt, optionally on another model, and is
+refused while an attempt is still going ([ADR 0011](adr/0011-one-active-run-per-task.md)).
+
 Every transition is a compare-and-set that names the states it may leave, and owners also fence on
 `worker_id`. The allowed edges are defined once in `packages/contracts/src/status.ts`.
 
 ## Repository layout
 
-```
-apps/        api · orchestrator · gateway · persistor · proxy · web · github-mock
-sandbox/     adapter (runs inside the sandbox) · image (Dockerfile)
-packages/    contracts (zod types shared by everything) · db · server-kit · sandbox-provider
-infra/       docker-compose.yml and local config
-docs/        this file, the roadmap, and architecture decision records (adr/)
-```
+| Path | Responsibility |
+| --- | --- |
+| `apps/api` | Session-authenticated REST API and SSE streams |
+| `apps/gateway` | Run WebSocket ingest and artifact uploads |
+| `apps/github-mock` | Fixture Git server and draft PR API |
+| `apps/orchestrator` | Run claims, sandbox lifecycle, recovery, and draft PR publication |
+| `apps/persistor` | Redis stream consumption and durable transcript writes |
+| `apps/proxy` | Model forwarding, metering, and read-only Git |
+| `apps/web` | React control plane |
+| `packages/contracts` | Shared schemas, types, and run states |
+| `packages/db` | Postgres access, schema, and migrations |
+| `packages/mock-model` | Scripted Anthropic-compatible model responses |
+| `packages/sandbox-provider` | Sandbox lifecycle interface and Docker implementation |
+| `packages/server-kit` | Shared server utilities for config, storage, tokens, and streams |
+| `sandbox/adapter` | Agent loop and tools that run inside each sandbox |
+| `sandbox/image` | Sandbox image definition |
+| `tests/e2e` | Cross-service integration tests |
+| `fixtures` | Sample repository used by the mock stack |
+| `infra` | Compose stack, container build files, and local configuration |
+| `scripts` | Stack smoke, demo, and chaos checks |
+| `docs` | Architecture, roadmap, and decision records |
 
 ## Decisions
 
